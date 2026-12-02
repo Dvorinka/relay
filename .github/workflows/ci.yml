@@ -76,13 +76,17 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - name: Build image
         uses: docker/build-push-action@v7
+        env:
+          # kern exports BUILDX_BUILDER=kern, but setup-buildx owns the
+          # per-job builder config. Empty means: use that default builder.
+          BUILDX_BUILDER: ""
         with:
           context: .
           file: deploy/Dockerfile
           load: true
           tags: relay:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
       - name: Publish to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
@@ -124,14 +128,17 @@ jobs:
             apps/desktop/installer/relay.nsi
           test -f apps/desktop/build/bin/Relay-Setup-ci.exe
       - uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: relay-desktop-windows
           path: apps/desktop/build/bin/relay-desktop.exe
       - uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: relay-installer-windows
           path: apps/desktop/build/bin/Relay-Setup-ci.exe
       - uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: relay-desktop-linux
           path: apps/desktop/build/bin/relay-desktop
