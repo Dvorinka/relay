@@ -211,6 +211,10 @@ jobs:
             type=ref,event=tag
             type=raw,value=latest
       - uses: docker/build-push-action@v7
+        env:
+          # kern exports BUILDX_BUILDER=kern, but setup-buildx owns the
+          # per-job builder config. Empty means: use that default builder.
+          BUILDX_BUILDER: ""
         with:
           context: .
           file: deploy/Dockerfile
