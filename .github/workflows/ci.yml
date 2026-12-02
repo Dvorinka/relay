@@ -86,7 +86,7 @@ jobs:
           load: true
           tags: relay:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
       - name: Publish to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
