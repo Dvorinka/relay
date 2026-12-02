@@ -16,12 +16,12 @@
     "@ark-ui/solid": "5.40.0",
     "@excalidraw/excalidraw": "0.18.1",
     "@relay/api-client": "0.0.0",
-    "@solidjs/router": "2.0.1",
+    "@solidjs/router": "1.0.1",
     "dompurify": "^3.4.17",
     "marked": "^18.0.13",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "solid-js": "2.0.3"
+    "solid-js": "1.9.18"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",
