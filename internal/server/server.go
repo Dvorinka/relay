@@ -40,6 +40,7 @@ import (
 	"github.com/Dvorinka/relay/internal/unfurl"
 	"github.com/Dvorinka/relay/internal/webhooks"
 	"github.com/Dvorinka/relay/internal/workspaces"
+	"github.com/getsentry/sentry-go/gin"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
@@ -48,7 +49,7 @@ import (
 func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery(), securityHeaders(), accessLog(log))
+	r.Use(gin.Recovery(), sentrygin.New(sentrygin.Options{Repanic: true}), securityHeaders(), accessLog(log))
 
 	store, err := storage.New(cfg.StorageEndpoint, cfg.StoragePublicEndpoint, cfg.StorageRegion,
 		cfg.StorageAccessKey, cfg.StorageSecretKey, cfg.StorageBucket, cfg.StoragePresignTTL)
