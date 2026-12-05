@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "packageManager": "npm@11.19.1",
+  "packageManager": "npm@12.2.3",
   "engines": {
     "node": ">=20"
   },
@@ -18,15 +18,15 @@
     "api": "openapi-typescript api/openapi.yaml -o packages/api-client/src/generated/schema.ts"
   },
   "devDependencies": {
-    "nanoid": "5.1.16",
+    "nanoid": "6.0.2",
     "openapi-typescript": "7.13.0"
   },
   "overrides": {
     "@excalidraw/excalidraw": {
-      "nanoid": "^5.1.16"
+      "nanoid": "^6.0.0"
     },
     "@excalidraw/mermaid-to-excalidraw": {
-      "nanoid": "^5.1.16"
+      "nanoid": "^6.0.0"
     },
     "seroval": "^1.6.8",
     "seroval-plugins": "^1.6.8",
