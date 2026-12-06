@@ -39,13 +39,13 @@ jobs:
           mkdir -p dist
           VER="${VER#v}"   # artifact names carry the bare version: 1.2.3
           # stamp the tag so /api/health reports it (update checks compare it)
-          CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$TAG" \
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags "-s -w -X main.version=$TAG" \
             -o "dist/relay-$VER-linux-amd64" ./cmd/relay
-          CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$TAG" \
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags "-s -w -X main.version=$TAG" \
             -o "dist/relay-cli-$VER-linux-amd64" ./cmd/relay-cli
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version=$TAG" \
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -ldflags "-s -w -X main.version=$TAG" \
             -o "dist/relay-cli-$VER-windows-amd64.exe" ./cmd/relay-cli
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w -X main.version=$TAG" \
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -ldflags "-s -w -X main.version=$TAG" \
             -o "dist/relay-cli-$VER-darwin-arm64" ./cmd/relay-cli
           # Unversioned CLI aliases keep releases/latest/download/<name>
           # scriptable — versioned names are canonical, aliases are the
