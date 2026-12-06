@@ -112,14 +112,8 @@ func New(q *db.Queries, store *storage.Store, maxUpload int64, limited bool, log
 	httpSrv := server.NewStreamableHTTPServer(mcpSrv)
 
 	return func(c *gin.Context) {
-		agent, err := s.authenticate(c)
-		if err != nil {
-			jsonRPCError(c.Writer, "unauthorized: "+err.Error(), -32001)
-			return
-		}
-		if !s.allow(agent.TokenID) {
-			jsonRPCErrorData(c.Writer, "rate limit exceeded", -32001,
-				gin.H{"retry_after_ms": s.retryAfterMs(agent.TokenID)})
+		agent, ok := s.authorizeAndRateLimit(c, s.authenticate)
+		if !ok {
 			return
 		}
 		// last_used_at reflects real MCP traffic only
@@ -132,19 +126,34 @@ func New(q *db.Queries, store *storage.Store, maxUpload int64, limited bool, log
 	}
 }
 
-func jsonRPCError(w http.ResponseWriter, msg string, code int) {
-	jsonRPCErrorData(w, msg, code, nil)
+func (s *Service) authorizeAndRateLimit(c *gin.Context, authFn func(*gin.Context) (*Agent, error)) (*Agent, bool) {
+	agent, err := authFn(c)
+	if err != nil {
+		c.Header("WWW-Authenticate", `Bearer realm="relay"`)
+		jsonRPCErrorStatus(c.Writer, http.StatusUnauthorized, "unauthorized: "+err.Error(), -32001, nil)
+		return nil, false
+	}
+	if !s.allow(agent.TokenID) {
+		retryMs := s.retryAfterMs(agent.TokenID)
+		secs := (retryMs + 999) / 1000
+		if secs < 1 {
+			secs = 1
+		}
+		c.Header("Retry-After", strconv.FormatInt(secs, 10))
+		jsonRPCErrorStatus(c.Writer, http.StatusTooManyRequests, "rate limit exceeded", -32001,
+			gin.H{"retry_after_ms": retryMs})
+		return nil, false
+	}
+	return agent, true
 }
 
-// jsonRPCErrorData carries an optional data object — the rate-limit reply
-// uses it for retry_after_ms so clients can back off deterministically.
-func jsonRPCErrorData(w http.ResponseWriter, msg string, code int, data gin.H) {
+func jsonRPCErrorStatus(w http.ResponseWriter, status int, msg string, code int, data gin.H) {
 	e := gin.H{"code": code, "message": msg}
 	if data != nil {
 		e["data"] = data
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(gin.H{
 		"jsonrpc": "2.0",
 		"error":   e,
@@ -167,6 +176,8 @@ func (s *Service) authenticate(c *gin.Context) (*Agent, error) {
 		ReviewMode: row.ReviewMode, GrantAll: row.GrantAll, GrantScopes: row.GrantScopes}, nil
 }
 
+const maxRateWindowsBeforeSweep = 64
+
 // allow implements a fixed 1-minute window per token. Cheap and correct;
 // swap for a sliding window if bursts need smoothing.
 func (s *Service) allow(tokenID pgtype.UUID) bool {
@@ -174,6 +185,9 @@ func (s *Service) allow(tokenID pgtype.UUID) bool {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.windows) > maxRateWindowsBeforeSweep {
+		s.sweepExpiredLocked(now)
+	}
 	start, ok := s.windows[key]
 	if !ok || now.Sub(start) >= time.Minute {
 		s.windows[key] = now
@@ -181,6 +195,15 @@ func (s *Service) allow(tokenID pgtype.UUID) bool {
 	}
 	s.counts[key]++
 	return s.counts[key] <= requestsPerMinute
+}
+
+func (s *Service) sweepExpiredLocked(now time.Time) {
+	for k, start := range s.windows {
+		if now.Sub(start) >= time.Minute {
+			delete(s.windows, k)
+			delete(s.counts, k)
+		}
+	}
 }
 
 // retryAfterMs reports how long until the token's current rate window
