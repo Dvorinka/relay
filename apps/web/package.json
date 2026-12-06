@@ -18,7 +18,7 @@
     "@relay/api-client": "0.0.0",
     "@sentry/browser": "11.20.0",
     "@solidjs/router": "1.0.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "3.5.0",
     "marked": "^18.0.13",
     "react": "19.3.1",
     "react-dom": "19.3.1",

@@ -41,9 +41,12 @@ jobs:
           # stamp the tag so /api/health reports it (update checks compare it)
           CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$TAG" \
             -o "dist/relay-$VER-linux-amd64" ./cmd/relay
-          CGO_ENABLED=0 go build -o "dist/relay-cli-$VER-linux-amd64" ./cmd/relay-cli
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o "dist/relay-cli-$VER-windows-amd64.exe" ./cmd/relay-cli
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o "dist/relay-cli-$VER-darwin-arm64" ./cmd/relay-cli
+          CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$TAG" \
+            -o "dist/relay-cli-$VER-linux-amd64" ./cmd/relay-cli
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version=$TAG" \
+            -o "dist/relay-cli-$VER-windows-amd64.exe" ./cmd/relay-cli
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w -X main.version=$TAG" \
+            -o "dist/relay-cli-$VER-darwin-arm64" ./cmd/relay-cli
           # Unversioned CLI aliases keep releases/latest/download/<name>
           # scriptable — versioned names are canonical, aliases are the
           # convenience path.
@@ -108,12 +111,12 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           VI_VERSION="$(echo "$VERSION" | awk -F. '{printf "%d.%d.%d.%d", $1, $2, $3, $4 + 0}')"
-          SIGNCMD_FLAG=""
+          SIGNCMD_ARGS=()
           if [ -n "${SIGNING_CERT_PFX:-}" ]; then
-            SIGNCMD_FLAG="-DSIGNCMD=bash $GITHUB_WORKSPACE/scripts/sign-windows.sh"
+            SIGNCMD_ARGS+=("-DSIGNCMD=bash $GITHUB_WORKSPACE/scripts/sign-windows.sh")
           fi
           makensis -DVERSION="$VERSION" -DVI_VERSION="$VI_VERSION" \
-            $SIGNCMD_FLAG \
+            "${SIGNCMD_ARGS[@]}" \
             -DEXE="$GITHUB_WORKSPACE/dist/relay-desktop-windows-amd64.exe" \
             -DCLI_EXE="$GITHUB_WORKSPACE/dist/relay-cli-$VERSION-windows-amd64.exe" \
             -DOUTFILE="$GITHUB_WORKSPACE/dist/Relay-Setup-$VERSION.exe" \
