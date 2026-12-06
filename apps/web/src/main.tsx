@@ -1,6 +1,7 @@
 import { Navigate, Route, Router, useNavigate, useParams } from "@solidjs/router";
 import type { RouteSectionProps } from "@solidjs/router";
 import { render } from "solid-js/web";
+import * as Sentry from "@sentry/browser";
 import App from "./App";
 import { deepLinkRoute, desktopOpen, onDeepLink } from "./lib/desktop";
 import { initNotify } from "./lib/notify";
@@ -93,6 +94,11 @@ document.addEventListener(
   },
   true,
 );
+
+const sentryDsn = import.meta.env.VITE_SENTRY_DSN;
+if (sentryDsn) {
+  Sentry.init({ dsn: sentryDsn, environment: import.meta.env.MODE });
+}
 
 render(
   () => (
