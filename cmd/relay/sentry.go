@@ -26,7 +26,6 @@ func initSentry(log *zap.Logger) func() {
 		Dsn:              dsn,
 		Environment:      env,
 		Release:          os.Getenv("SENTRY_RELEASE"),
-		SendDefaultPII:   false,
 		AttachStacktrace: true,
 	}); err != nil {
 		log.Warn("sentry init failed; error reporting disabled", zap.Error(err))

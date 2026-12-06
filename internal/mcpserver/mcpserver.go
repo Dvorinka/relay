@@ -147,16 +147,6 @@ func (s *Service) authorizeAndRateLimit(c *gin.Context, authFn func(*gin.Context
 	return agent, true
 }
 
-func jsonRPCError(w http.ResponseWriter, msg string, code int) {
-	jsonRPCErrorStatus(w, http.StatusOK, msg, code, nil)
-}
-
-// jsonRPCErrorData carries an optional data object — the rate-limit reply
-// uses it for retry_after_ms so clients can back off deterministically.
-func jsonRPCErrorData(w http.ResponseWriter, msg string, code int, data gin.H) {
-	jsonRPCErrorStatus(w, http.StatusOK, msg, code, data)
-}
-
 func jsonRPCErrorStatus(w http.ResponseWriter, status int, msg string, code int, data gin.H) {
 	e := gin.H{"code": code, "message": msg}
 	if data != nil {
