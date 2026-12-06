@@ -35,6 +35,7 @@
 //	relay-cli review-submit <project_id> --file review.json (or - for stdin)
 //	relay-cli review-await <review_id> [--timeout 60]
 //	relay-cli attachment <id> [--out file]
+//	relay-cli version
 //	relay-cli completion bash|zsh|fish
 //
 // Global flags: --url, --token, --json (raw tool payloads), --limit, --out,
@@ -95,6 +96,8 @@ var (
 	flagQ       = flag.String("q", "", "extra query filter (gh prs/issues)")
 )
 
+var version = "dev"
+
 var rpcID atomic.Int64
 
 func envOr(k, def string) string {
@@ -126,10 +129,8 @@ type session struct {
 	token  string
 }
 
-func (s *session) call(method string, params any) (json.RawMessage, error) {
-	body, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": rpcID.Add(1), "method": method, "params": params,
-	})
+func (s *session) post(payload map[string]any) (*http.Response, error) {
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequest("POST", s.relays+"/mcp", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -146,10 +147,40 @@ func (s *session) call(method string, params any) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = res.Body.Close() }()
 	if id := res.Header.Get("Mcp-Session-Id"); id != "" {
 		s.sessID = id
 	}
+	return res, nil
+}
+
+func (s *session) notify(method string, params any) error {
+	payload := map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+	}
+	if params != nil {
+		payload["params"] = params
+	}
+	res, err := s.post(payload)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return fmt.Errorf("http %d: %s", res.StatusCode, truncate(string(raw), 200))
+	}
+	return nil
+}
+
+func (s *session) call(method string, params any) (json.RawMessage, error) {
+	res, err := s.post(map[string]any{
+		"jsonrpc": "2.0", "id": rpcID.Add(1), "method": method, "params": params,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
 		return nil, err
@@ -229,16 +260,20 @@ func connect() *session {
 			"  relay-cli redeem <rli_...> --name my-agent")
 	}
 	s := &session{hc: &http.Client{Timeout: 90 * time.Second}, relays: strings.TrimRight(*flagURL, "/"), token: token}
+	return connectSession(s)
+}
+
+func connectSession(s *session) *session {
 	_, err := s.call("initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "relay-cli", "version": "0.2.0"},
+		"clientInfo":      map[string]any{"name": "relay-cli", "version": version},
 	})
 	if err != nil {
 		fail("initialize failed:", err)
 	}
-	// announce readiness (stateless servers ignore it if unsupported)
-	_, _ = s.call("notifications/initialized", nil)
+	// announce readiness via JSON-RPC notification (no id)
+	_ = s.notify("notifications/initialized", nil)
 	return s
 }
 
@@ -831,6 +866,7 @@ Ideas (brainstorm whiteboards)
 
   search <project_id> <query>           substring search over messages
   redeem <rli_...> [--name n] [--mode]  exchange an invite for an rly_ token
+  version                               print the relay-cli version
   completion bash|zsh|fish              print a shell completion script
 
 Environment: RELAY_URL, RELAY_TOKEN.
@@ -872,6 +908,14 @@ Environment: RELAY_URL, RELAY_TOKEN.
 	if len(args) == 0 {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if args[0] == "version" || args[0] == "--version" || args[0] == "-version" {
+		if *flagJSON {
+			fmt.Printf("{\"version\":%q}\n", version)
+		} else {
+			fmt.Println("relay-cli", version)
+		}
+		return
 	}
 	if args[0] == "completion" {
 		shell := need(args, 1, "bash|zsh|fish")
@@ -1973,7 +2017,7 @@ func completionScript(shell string) string {
 		"todo-set todo-sync work-start work-stop ask resolve events " +
 		"search files file-read attach gh reviews review review-submit review-await " +
 		"briefs brief brief-new brief-set brief-del brief-policy " +
-		"ideas idea idea-new idea-set idea-del idea-promote attachment redeem completion"
+		"ideas idea idea-new idea-set idea-del idea-promote attachment redeem version completion"
 	switch shell {
 	case "bash":
 		return "# relay-cli bash completion\n_relay_cli() {\n" +

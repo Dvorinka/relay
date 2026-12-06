@@ -44,6 +44,9 @@ func run(cfg config.Config, log *zap.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	flushSentry := initSentry(log)
+	defer flushSentry()
+
 	pool, err := connectWithRetry(ctx, cfg.DatabaseURL, log)
 	if err != nil {
 		return err
