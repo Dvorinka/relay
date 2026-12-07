@@ -170,6 +170,16 @@ jobs:
         env:
           CI: "1"
         run: npx --yes expo prebuild --platform android --no-install
+      - name: Pin Gradle wrapper to the AGP minimum (9.4.1)
+        # Expo's generated wrapper pins Gradle 9.3.1, below the Android Gradle
+        # Plugin minimum; the release build fails at project evaluation.
+        working-directory: apps/mobile/android
+        run: |
+          props=gradle/wrapper/gradle-wrapper.properties
+          sed -i 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-9.4.1-bin.zip#' "$props"
+          sed -i '/^distributionSha256Sum=/d' "$props"
+          echo 'distributionSha256Sum=2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb' >> "$props"
+          grep -E '^distributionUrl|^distributionSha256Sum' "$props"
       - name: Decode release keystore
         if: env.ANDROID_KEYSTORE_B64 != ''
         run: |
