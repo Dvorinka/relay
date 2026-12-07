@@ -90,7 +90,7 @@ jobs:
       - name: Publish to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           docker tag relay:ci ghcr.io/dvorinka/relay:latest
           docker tag relay:ci "ghcr.io/dvorinka/relay:sha-${GITHUB_SHA:0:7}"
           docker push ghcr.io/dvorinka/relay:latest
