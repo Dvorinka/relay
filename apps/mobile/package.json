@@ -39,6 +39,7 @@
   },
   "private": true,
   "overrides": {
+    "zod": "4.6.6",
     "decode-uri-component": "^0.5.1",
     "node-forge": "^1.4.1"
   }
