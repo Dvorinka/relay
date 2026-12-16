@@ -52,7 +52,8 @@ func TestValidEvents(t *testing.T) {
 		{"*"},
 		{"issue.*"},
 		{"issue.created", "review.responded"},
-		{"issue.*", "todo.created"},
+		{"todo.changed"},
+		{"thread.*", "channel.updated", "github.ci"},
 	} {
 		if !validEvents(list) {
 			t.Errorf("validEvents(%v) = false", list)
@@ -63,6 +64,9 @@ func TestValidEvents(t *testing.T) {
 		{"bogus.event"},
 		{"bogus.*"},
 		{"issue.created", "nope"},
+		{"todo.created"},
+		{"todo.updated"},
+		{"project.created"},
 	} {
 		if validEvents(list) {
 			t.Errorf("validEvents(%v) = true", list)

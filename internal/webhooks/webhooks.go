@@ -42,10 +42,13 @@ import (
 var EventCatalog = []string{
 	"message.created",
 	"issue.created", "issue.updated",
-	"todo.created", "todo.updated",
+	"todo.changed",
 	"review.created", "review.responded", "journal.changed",
+	"channel.created", "channel.updated", "channel.deleted",
+	"thread.created", "thread.updated", "thread.deleted",
+	"github.ci",
 	"attachment.created",
-	"project.created", "project.updated",
+	"project.updated",
 }
 
 type Service struct {

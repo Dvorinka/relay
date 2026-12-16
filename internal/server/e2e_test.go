@@ -155,11 +155,27 @@ func TestCanonicalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Attachments need object storage; a two-method fake is enough for the
+	// small single-part PUTs this test makes.
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("ETag", `"test-etag"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer s3.Close()
+
 	cfg := config.Config{
-		DatabaseURL:     dsn,
-		AuthSecret:      "test-secret-test-secret-test-secret",
-		InsecureDev:     true,
-		SessionTTLHours: 1,
+		DatabaseURL:         dsn,
+		AuthSecret:          "test-secret-test-secret-test-secret",
+		InsecureDev:         true,
+		SessionTTLHours:     1,
+		StorageEndpoint:     s3.URL,
+		StorageRegion:       "us-east-1",
+		StorageAccessKey:    "test",
+		StorageSecretKey:    "test",
+		StorageBucket:       "relay-test",
+		StoragePresignTTL:   60,
+		StorageMaxUploadMiB: 25,
 	}
 	srv := httptest.NewServer(New(cfg, zap.NewNop(), pool, "test"))
 	defer srv.Close()
@@ -338,6 +354,18 @@ func TestCanonicalFlow(t *testing.T) {
 	if listed["secret"] != nil || !strings.HasPrefix(listed["secret_hint"].(string), "whsec_") {
 		t.Fatalf("list leaks/hides secret wrongly: %v", listed)
 	}
+	catalog := map[string]bool{}
+	for _, raw := range whl["catalog"].([]any) {
+		catalog[raw.(string)] = true
+	}
+	for _, typ := range []string{"todo.changed", "thread.updated", "channel.updated", "github.ci"} {
+		if !catalog[typ] {
+			t.Fatalf("webhook catalog missing %s: %v", typ, whl["catalog"])
+		}
+	}
+	if catalog["todo.created"] || catalog["todo.updated"] || catalog["project.created"] {
+		t.Fatalf("catalog still advertises events subscribers can never receive: %v", whl["catalog"])
+	}
 
 	// creating an issue dispatches issue.created to the receiver
 	code, issue := c.call("POST", "/api/projects/"+projID+"/issues",
@@ -386,6 +414,51 @@ func TestCanonicalFlow(t *testing.T) {
 			t.Fatal("delivery never recorded")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+
+	// The catalog names real bus types: todo.changed subscriptions are accepted
+	// and receive an actual signed delivery when a project todo changes.
+	code, todoWh := c.call("POST", "/api/projects/"+projID+"/webhooks",
+		fmt.Sprintf(`{"url":%q,"events":["todo.changed","attachment.created"]}`, hookReceiver.URL))
+	if code != 201 {
+		t.Fatalf("todo webhook create: %d %v", code, todoWh)
+	}
+	code, todo := c.call("POST", "/api/projects/"+projID+"/todos", `{"content":"webhook catalog todo"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("todo create: %d %v", code, todo)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "todo.changed" {
+			t.Fatalf("todo delivery type = %q", d.typ)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no todo.changed delivery within 10s")
+	}
+
+	// attachment.created is real too: uploads publish metadata through the
+	// same bus -> outbound webhook pipeline.
+	code, att := c.call("POST", "/api/projects/"+projID+"/attachments",
+		`{"name":"trace.log","data":"aGVsbG8="}`)
+	if code != 201 {
+		t.Fatalf("attachment upload: %d %v", code, att)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "attachment.created" {
+			t.Fatalf("attachment delivery type = %q", d.typ)
+		}
+		var env struct {
+			Data struct {
+				Attachment map[string]any `json:"attachment"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(d.body, &env); err != nil ||
+			env.Data.Attachment["filename"] != "trace.log" {
+			t.Fatalf("attachment delivery payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no attachment.created delivery within 10s")
 	}
 
 	// synthetic test event queues through the same path
