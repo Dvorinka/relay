@@ -91,7 +91,7 @@ export const api = new Proxy({} as Client, {
     if (net.isLocal()) {
       const impl = (local as Record<string, unknown>)[prop];
       if (impl !== undefined) return impl;
-      return () => {
+      return async () => {
         throw new ApiClientError(
           0,
           `"${prop}" needs a server — not available on this device`,

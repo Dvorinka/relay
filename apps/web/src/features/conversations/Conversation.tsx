@@ -73,6 +73,7 @@ import { attachmentMarker, stripMarkerText } from "../../lib/markers";
 import { tagChip } from "../../lib/tagcolor";
 import { mediaURL, net } from "../../lib/net";
 import { horizontalSwipe } from "../../lib/swipe";
+import { createTouchHold } from "../../lib/touchhold";
 import { useNarrow } from "../../stores/nav";
 import {
   isQueuedError,
@@ -1902,8 +1903,20 @@ function MessageRow(props: {
     }
   }
 
-  // Touch devices have no hover: tapping the row toggles the toolbar.
+  // Touch devices have no hover: holding the row opens the toolbar, while
+  // an ordinary tap only closes an already-open one. This keeps accidental
+  // message taps inert and matches the mobile chat gesture.
   const [tapped, setTapped] = createSignal(false);
+  let suppressRowClick = false;
+  const touchOnly = () => window.matchMedia("(hover: none)").matches;
+  const hold = createTouchHold(() => {
+    if (!touchStart || swipeActive) return;
+    suppressRowClick = true;
+    setTapped(true);
+    navigator.vibrate?.(8);
+  });
+  onCleanup(() => hold.cancel());
+  const mobileActions = () => tapped() && touchOnly();
 
   // Swipe right replies. Swipe left opens the thread, or the create
   // dialog when the message has none. Vertical scrolling stays a scroll.
@@ -1911,17 +1924,29 @@ function MessageRow(props: {
   let touchStart: { x: number; y: number } | null = null;
   let swipeActive = false;
   let didSwipe = false;
+  const resetTouch = () => {
+    setSwipeX(0);
+    touchStart = null;
+    swipeActive = false;
+  };
   const onTouchStart = (e: TouchEvent) => {
     const t = e.touches[0];
     if (!t) return;
+    suppressRowClick = false;
     touchStart = { x: t.clientX, y: t.clientY };
     swipeActive = false;
+    const interactive = (e.target as HTMLElement | null)?.closest(
+      "a,button,textarea,input,pre",
+    );
+    if (touchOnly() && !interactive) hold.start(t.clientX, t.clientY);
+    else hold.cancel();
   };
   const onTouchMove = (e: TouchEvent) => {
     const t = e.touches[0];
     if (!touchStart || !t) return;
     const dx = t.clientX - touchStart.x;
     const dy = t.clientY - touchStart.y;
+    hold.move(t.clientX, t.clientY);
     if (!swipeActive) {
       if (Math.abs(dx) > 10 && Math.abs(dy) < Math.abs(dx) * 0.6) {
         swipeActive = true;
@@ -1931,6 +1956,7 @@ function MessageRow(props: {
     if (swipeActive) setSwipeX(Math.max(-72, Math.min(dx, 72)));
   };
   const onTouchEnd = () => {
+    hold.end();
     if (touchStart) {
       const dx = swipeX();
       const intent = horizontalSwipe(dx, 0);
@@ -1945,9 +1971,11 @@ function MessageRow(props: {
         navigator.vibrate?.(8);
       }
     }
-    setSwipeX(0);
-    touchStart = null;
-    swipeActive = false;
+    resetTouch();
+  };
+  const onTouchCancel = () => {
+    hold.cancel();
+    resetTouch();
   };
 
   // Esc cancels edit even when focus has left the textarea (Discord parity).
@@ -2015,14 +2043,22 @@ function MessageRow(props: {
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchCancel}
+      onContextMenu={(e) => {
+        if (touchOnly() && tapped()) e.preventDefault();
+      }}
       onClick={(e) => {
         if (didSwipe) {
           didSwipe = false;
           return;
         }
-        if (window.matchMedia("(hover: none)").matches &&
+        if (suppressRowClick) {
+          suppressRowClick = false;
+          return;
+        }
+        if (touchOnly() &&
             !(e.target as HTMLElement).closest("a,button,textarea,input,pre")) {
-          setTapped((v) => !v);
+          setTapped(false);
         }
       }}
     >
@@ -2367,10 +2403,23 @@ function MessageRow(props: {
         </Show>
       </div>
       <div
-        class={`msg-actions absolute -top-3 hidden items-center gap-0.5 rounded-lg border border-border bg-surface px-1 py-0.5 shadow-sm group-hover:flex ${
-          bubbles() && !mine() ? "left-4" : "right-3"
-        }`}
-        style={{ display: tapped() ? "flex" : undefined }}
+        role="toolbar"
+        aria-label="Message actions"
+        class={
+          mobileActions()
+            ? "msg-actions fixed inset-x-2 bottom-36 z-40 flex max-h-40 flex-wrap items-center justify-center gap-0.5 overflow-y-auto rounded-xl border border-border bg-surface px-1 py-1 shadow-lg"
+            : `msg-actions absolute -top-3 z-10 hidden max-w-[calc(100vw-2rem)] flex-wrap items-center gap-0.5 rounded-lg border border-border bg-surface px-1 py-0.5 shadow-sm group-hover:flex ${
+                bubbles() && !mine() ? "left-4" : "right-3"
+              }`
+        }
+        style={{
+          display: !mobileActions() && tapped() ? "flex" : undefined,
+        }}
+        onClick={(e) => {
+          if (mobileActions() && (e.target as HTMLElement).closest("button")) {
+            setTapped(false);
+          }
+        }}
       >
         <For each={QUICK_REACTIONS}>
           {(emoji) => (
@@ -2515,6 +2564,17 @@ function MessageRow(props: {
             class={`${toolBtn} hover:!text-red-500`}
           >
             <TrashIcon class="h-4 w-4" />
+          </button>
+        </Show>
+        <Show when={mobileActions()}>
+          <button
+            type="button"
+            title="Close message actions"
+            aria-label="Close message actions"
+            onClick={() => setTapped(false)}
+            class={toolBtn}
+          >
+            <XIcon class="h-4 w-4" />
           </button>
         </Show>
       </div>
@@ -4839,7 +4899,7 @@ function ConversationThread(props: {
           </div>
         </div>
         <p class="mt-1.5 px-1 text-[11px] text-faint sm:hidden">
-          Swipe right to reply · swipe left for the thread
+          Hold a message for actions · swipe right to reply · swipe left for the thread
         </p>
         <input
           ref={(el) => {
