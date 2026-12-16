@@ -174,11 +174,6 @@ type bbPipeline struct {
 	UpdatedOn time.Time `json:"updated_on"`
 }
 
-type bbLabel struct {
-	Name string `json:"name"`
-	Color string `json:"color"`
-}
-
 // IsPAT reports that this client authenticates with a token.
 func (c *BitbucketClient) IsPAT() bool { return c.token != "" }
 

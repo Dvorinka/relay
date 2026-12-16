@@ -575,7 +575,7 @@ func (c *GitLabClient) ListBranches(ctx context.Context, installID int64, owner,
 	}
 	res := make([]Branch, 0, len(batch))
 	for _, b := range batch {
-		res = append(res, Branch{Name: b.Name, Protected: b.Protected})
+		res = append(res, Branch(b))
 	}
 	return res, nil
 }
@@ -679,7 +679,7 @@ func (c *GitLabClient) ListRepoLabels(ctx context.Context, installID int64, owne
 	}
 	res := make([]RepoLabel, 0, len(batch))
 	for _, l := range batch {
-		res = append(res, RepoLabel{Name: l.Name, Color: l.Color, Description: l.Description})
+		res = append(res, RepoLabel(l))
 	}
 	return res, nil
 }
