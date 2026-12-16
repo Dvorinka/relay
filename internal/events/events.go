@@ -25,6 +25,8 @@ func RequiredScope(typ string) string {
 		return "issue:read"
 	case strings.HasPrefix(typ, "review."):
 		return "review:read"
+	case strings.HasPrefix(typ, "attachment."):
+		return "attachment:read"
 	default:
 		return "project:read"
 	}

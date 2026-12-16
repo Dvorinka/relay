@@ -124,7 +124,8 @@ issue exists, the claim releases so retry is possible.
 ## Outbound webhooks (agents → Relay events)
 
 Project **Settings → Outbound webhooks**: subscribe an HTTPS endpoint to
-project events (`issue.*`, `message.created`, `review.*`, `*` …). Relay
+project events (`issue.*`, `message.created`, `todo.changed`, `review.*`,
+`channel.*`, `thread.*`, `github.ci`, `attachment.created`, `*` …). Relay
 POSTs `{id, type, project_id, occurred_at, data}` with
 `X-Relay-Signature-256` (`sha256=` + HMAC of the body with the
 subscription secret, shown once at creation). Deliveries retry with

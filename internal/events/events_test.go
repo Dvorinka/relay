@@ -13,6 +13,7 @@ func TestRequiredScope(t *testing.T) {
 		"conversation.cleared": "message:read",
 		"issue.updated":        "issue:read",
 		"review.responded":     "review:read",
+		"attachment.created":   "attachment:read",
 		"github.ci":            "project:read",
 		"channel.created":      "project:read",
 		"journal.changed":      "project:read",

@@ -92,6 +92,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	avSvc := avatars.NewService(log, pool, store, cfg.Limited)
 	hub := events.New()
 	projSvc.Bus = hub
+	attSvc.Bus = hub
 	avSvc.Bus = hub
 	convSvc.Bus = hub
 	issueSvc.Bus = hub

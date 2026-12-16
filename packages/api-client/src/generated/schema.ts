@@ -2112,11 +2112,11 @@ export interface paths {
          * @description Streams `message.created`, `message.updated`, `message.deleted`,
          *     `message.read`, `reaction.updated`, `issue.created`,
          *     `issue.updated`, `todo.changed`, `conversation.cleared`,
-         *     `thread.updated`, `project.created` and `project.updated` events
-         *     as `data:` JSON frames. `message.read`
+         *     `thread.updated`, `project.created`, `project.updated` and
+         *     `attachment.created` events as `data:` JSON frames. `message.read`
          *     carries `{conversation_id, message_ids, agent}` — an agent's named
          *     read receipt. Events are filtered to projects the caller can
-         *     access. Heartbeat comments every 25s.
+         *     access. Heartbeat data frames every 25s.
          */
         get: operations["streamEvents"];
         put?: never;
