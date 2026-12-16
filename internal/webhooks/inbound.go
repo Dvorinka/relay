@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path"
 	"strconv"
@@ -79,6 +80,32 @@ func hookHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type inboundAttachment struct {
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	Data        string `json:"data"`
+}
+
+type inboundPayload struct {
+	Message     string              `json:"message"`
+	Text        string              `json:"text"`
+	Body        string              `json:"body"`
+	From        string              `json:"from"`
+	Subject     string              `json:"subject"`
+	Key         string              `json:"key"`
+	Kind        string              `json:"kind"`
+	Service     string              `json:"service"`
+	State       string              `json:"state"`
+	LatencyMs   *int64              `json:"latency_ms"`
+	Level       string              `json:"level"`
+	Env         string              `json:"env"`
+	Release     string              `json:"release"`
+	URL         string              `json:"url"`
+	Fields      map[string]any      `json:"fields"`
+	At          string              `json:"at"`
+	Attachments []inboundAttachment `json:"attachments"`
+}
+
 // handleHookList returns a project's inbound hooks — token hash never
 // leaves the server; only a prefix hint.
 func (s *Service) handleHookList(c *gin.Context) {
@@ -100,10 +127,11 @@ func (s *Service) handleHookList(c *gin.Context) {
 func (s *Service) handleHookCreate(c *gin.Context) {
 	pid := c.MustGet("relay.project_id").(pgtype.UUID)
 	var req struct {
-		Name           string `json:"name"`
-		ConversationID string `json:"conversation_id"`
-		Kind           string `json:"kind"`
-		HeaderTemplate string `json:"header_template"`
+		Name           string          `json:"name"`
+		ConversationID string          `json:"conversation_id"`
+		Kind           string          `json:"kind"`
+		HeaderTemplate string          `json:"header_template"`
+		PayloadMap     json.RawMessage `json:"payload_map"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "name is required")
@@ -126,12 +154,18 @@ func (s *Service) handleHookCreate(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
+	payloadMap, err := normalizePayloadMap(req.PayloadMap)
+	if err != nil {
+		httpx.Error(c, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	hook, err := s.q.CreateInboundHook(c.Request.Context(), db.CreateInboundHookParams{
 		ProjectID: pid, ConversationID: conv.ID,
 		Name: strings.TrimSpace(req.Name), TokenHash: hash,
 		CreatedBy:      auth.CurrentUser(c).ID,
 		Kind:           oneLine(req.Kind, 40),
 		HeaderTemplate: strings.TrimSpace(req.HeaderTemplate),
+		PayloadMap:     payloadMap,
 	})
 	if err != nil {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
@@ -182,10 +216,11 @@ func (s *Service) hookAdmin(c *gin.Context) {
 func (s *Service) handleHookUpdate(c *gin.Context) {
 	row := c.MustGet("relay.hook").(db.GetInboundHookForUserRow)
 	var req struct {
-		Name           *string `json:"name"`
-		Enabled        *bool   `json:"enabled"`
-		Kind           *string `json:"kind"`
-		HeaderTemplate *string `json:"header_template"`
+		Name           *string         `json:"name"`
+		Enabled        *bool           `json:"enabled"`
+		Kind           *string         `json:"kind"`
+		HeaderTemplate *string         `json:"header_template"`
+		PayloadMap     json.RawMessage `json:"payload_map"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "invalid body")
@@ -207,9 +242,18 @@ func (s *Service) handleHookUpdate(c *gin.Context) {
 	if req.HeaderTemplate != nil {
 		tpl = pgtype.Text{String: strings.TrimSpace(*req.HeaderTemplate), Valid: true}
 	}
+	var payloadMap []byte
+	if req.PayloadMap != nil {
+		normalized, err := normalizePayloadMap(req.PayloadMap)
+		if err != nil {
+			httpx.Error(c, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		payloadMap = normalized
+	}
 	hook, err := s.q.UpdateInboundHook(c.Request.Context(), db.UpdateInboundHookParams{
 		ID: row.ID, Name: name, Enabled: enabled,
-		Kind: kind, HeaderTemplate: tpl,
+		Kind: kind, HeaderTemplate: tpl, PayloadMap: payloadMap,
 	})
 	if err != nil {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
@@ -270,33 +314,36 @@ func (s *Service) handleInbound(c *gin.Context) {
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.bodyCap())
-	var req struct {
-		Message     string         `json:"message"`
-		Text        string         `json:"text"`
-		Body        string         `json:"body"`
-		From        string         `json:"from"`
-		Subject     string         `json:"subject"`
-		Key         string         `json:"key"`
-		Kind        string         `json:"kind"`
-		Service     string         `json:"service"`
-		State       string         `json:"state"`
-		LatencyMs   *int64         `json:"latency_ms"`
-		Level       string         `json:"level"`
-		Env         string         `json:"env"`
-		Release     string         `json:"release"`
-		URL         string         `json:"url"`
-		Fields      map[string]any `json:"fields"`
-		At          string         `json:"at"`
-		Attachments []struct {
-			Name        string `json:"name"`
-			ContentType string `json:"content_type"`
-			Data        string `json:"data"`
-		} `json:"attachments"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	rawBody, err := io.ReadAll(c.Request.Body)
+	if err != nil {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "invalid JSON body (64KiB + attachments max)")
 		return
 	}
+	// Decode the untrusted shape once with UseNumber so large integer ids
+	// survive as ticket keys instead of being rounded through float64. The
+	// direct Relay layer still uses the strict typed struct; only fields with
+	// a resolving mapped counterpart are exempted from collisions.
+	var rawPayload any
+	dec := json.NewDecoder(bytes.NewReader(rawBody))
+	dec.UseNumber()
+	if err := dec.Decode(&rawPayload); err != nil {
+		httpx.Error(c, http.StatusBadRequest, "bad_request", "invalid JSON body (64KiB + attachments max)")
+		return
+	}
+	directJSON := directPayloadJSON(rawBody, rawPayload, hook.PayloadMap, true)
+	var req inboundPayload
+	if err := json.Unmarshal(directJSON, &req); err != nil {
+		// A configured mapping may legitimately describe a shape whose direct
+		// names collide with different types. Retry once with all mapped target
+		// names stripped; unmanned malformed fields still fail here.
+		directJSON = directPayloadJSON(rawBody, rawPayload, hook.PayloadMap, false)
+		req = inboundPayload{}
+		if retry := json.Unmarshal(directJSON, &req); retry != nil {
+			httpx.Error(c, http.StatusBadRequest, "bad_request", "invalid JSON body (64KiB + attachments max)")
+			return
+		}
+	}
+	applyPayloadMap(rawPayload, hook.PayloadMap, &req)
 	body := req.Message
 	if body == "" {
 		body = req.Text
@@ -817,8 +864,13 @@ func hookJSON(h db.InboundHook, token string) gin.H {
 		"enabled":         h.Enabled,
 		"kind":            h.Kind,
 		"header_template": h.HeaderTemplate,
+		"payload_map":     map[string]any{},
 		"token_hint":      h.TokenHash[:8],
 		"created_at":      h.CreatedAt,
+	}
+	var payloadMap any
+	if json.Unmarshal(h.PayloadMap, &payloadMap) == nil {
+		out["payload_map"] = payloadMap
 	}
 	if h.LastUsedAt.Valid {
 		out["last_used_at"] = h.LastUsedAt.Time

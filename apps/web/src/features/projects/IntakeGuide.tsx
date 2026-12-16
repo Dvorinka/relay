@@ -135,7 +135,17 @@ separate thread — only customer-facing answers go in the sub-chat.
 Multiple report types or products: either send different "kind" values
 to this one endpoint, or create a second inbound hook (each has its own
 default kind and header template) pointed at the same or a different
-channel — e.g. one channel per customer, kinds per report type.`,
+channel — e.g. one channel per customer, kinds per report type.
+
+If the emitting system cannot change its JSON shape (Alertmanager,
+Grafana, Uptime Kuma), do not build a shim. Edit the hook in project →
+Webhooks and set payload_map, e.g.
+  {"message":"alerts.*.annotations.description",
+   "subject":"alerts.*.labels.alertname",
+   "key":"alerts.*.fingerprint",
+   "fields":{"host":"host.name"}}
+Paths are dot-separated object keys, numeric array indexes, or "*" array
+wildcards. Missing paths fall back to the standard fields above.`,
   };
 }
 
@@ -436,6 +446,14 @@ export function IntakeGuide(props: {
                   </span>
                 </Show>
               </div>
+              <p class="mt-1.5 text-[11px] leading-snug text-muted">
+                Already emitting a different shape? Project → Webhooks →{" "}
+                <em>Edit</em> accepts a <code class="font-mono">payload_map</code>{" "}
+                of target field → dot path, including numeric array indexes
+                and <code class="font-mono">*</code> array wildcards, so
+                Alertmanager/Grafana-style payloads can ingest without a
+                shim.
+              </p>
             </div>
 
             <div class="mt-4">
