@@ -654,3 +654,155 @@ func TestGitHubCIEventWakesAgent(t *testing.T) {
 		t.Fatal("agent was not woken by github.ci")
 	}
 }
+
+// The work journal is the durable answer to "what did the agent do while I
+// was away": explicit notes plus automatic milestones from work, todos and
+// review verdicts. It is append-only project data, readable by members and
+// scope-gated for agents.
+func TestWorkJournalCapturesAutonomousWork(t *testing.T) {
+	_, base := newIsolationServer(t)
+	c := &e2eClient{t: t, base: base}
+	registerUser(t, c, "journalowner")
+	wsID := makeWorkspace(t, c, "Journal WS")
+	projID := makeProject(t, c, wsID, "JRN", "Journal Project")
+	token := grantAllAgent(t, c, wsID, "Journal Bot")
+	sid := mcpSession(t, c, token)
+
+	call := func(id string, name string, args string) map[string]any {
+		t.Helper()
+		_, env := c.mcp(token, sid, id, "tools/call",
+			fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, args))
+		return mcpToolResult(t, env)
+	}
+
+	note := call("2", "journal_add", fmt.Sprintf(
+		`{"project_id":%q,"body":"handoff: database migration is intentional"}`, projID))
+	entry, _ := note["entry"].(map[string]any)
+	actor, _ := entry["actor"].(map[string]any)
+	if entry["kind"] != "note" || actor["kind"] != "agent" || actor["name"] != "Journal Bot" {
+		t.Fatalf("journal_add = %v", note)
+	}
+
+	listed := call("3", "journal_list", fmt.Sprintf(`{"project_id":%q,"limit":5}`, projID))
+	entries, _ := listed["entries"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["body"] != "handoff: database migration is intentional" {
+		t.Fatalf("initial journal_list = %v", listed)
+	}
+
+	started := call("4", "work_start", fmt.Sprintf(
+		`{"project_id":%q,"title":"overnight migration"}`, projID))
+	messageID, _ := started["message_id"].(string)
+	if messageID == "" {
+		t.Fatalf("work_start = %v", started)
+	}
+	call("5", "work_stop", fmt.Sprintf(
+		`{"message_id":%q,"summary":"migration committed and verified"}`, messageID))
+
+	todo := call("6", "todo_add", fmt.Sprintf(
+		`{"project_id":%q,"content":"verify journal rollout"}`, projID))
+	todoID, _ := todo["id"].(string)
+	if todoID == "" {
+		t.Fatalf("todo_add = %v", todo)
+	}
+	call("7", "todo_update", fmt.Sprintf(
+		`{"todo_id":%q,"status":"done"}`, todoID))
+
+	review := call("8", "submit_review", fmt.Sprintf(
+		`{"project_id":%q,"title":"journal rollout","summary":"journal work",`+
+			`"files":[],"decisions":[],"actions":[],"links":[],"verify":"tested"}`, projID))
+	reviewID, _ := review["id"].(string)
+	if reviewID == "" {
+		t.Fatalf("submit_review = %v", review)
+	}
+	code, responded := c.call("POST", "/api/reviews/"+reviewID+"/respond",
+		`{"status":"approved","response":"ship it"}`)
+	if code != 200 {
+		t.Fatalf("respond review: %d %v", code, responded)
+	}
+
+	code, rest := c.call("GET", "/api/projects/"+projID+"/journal?limit=20", "")
+	if code != 200 {
+		t.Fatalf("REST journal: %d %v", code, rest)
+	}
+	restEntries, _ := rest["entries"].([]any)
+	seen := map[string]bool{}
+	var verdictActor map[string]any
+	for _, raw := range restEntries {
+		e := raw.(map[string]any)
+		kind, _ := e["kind"].(string)
+		seen[kind] = true
+		if kind == "review_resolved" {
+			verdictActor, _ = e["actor"].(map[string]any)
+		}
+	}
+	for _, kind := range []string{
+		"note", "work_started", "work_finished", "todo_done",
+		"review_submitted", "review_resolved",
+	} {
+		if !seen[kind] {
+			t.Fatalf("journal missing %s: %v", kind, restEntries)
+		}
+	}
+	if verdictActor == nil || verdictActor["kind"] != "user" || verdictActor["name"] != "journalowner" {
+		t.Fatalf("verdict actor = %v in %v", verdictActor, restEntries)
+	}
+
+	// Agents without message:write can read the journal but cannot append.
+	code, roAgent := c.call("POST", "/api/workspaces/"+wsID+"/agents",
+		`{"name":"Journal Reader","review_mode":"notify"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("reader agent: %d %v", code, roAgent)
+	}
+	roID := roAgent["id"].(string)
+	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", roID, projID),
+		`{"scopes":["project:read"]}`)
+	if code != 200 {
+		t.Fatalf("reader grant: %d", code)
+	}
+	code, roTok := c.call("POST", fmt.Sprintf("/api/agents/%s/tokens", roID), `{"name":"reader"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("reader token: %d %v", code, roTok)
+	}
+	roToken := roTok["token"].(string)
+	roSID := mcpSession(t, c, roToken)
+	_, env := c.mcp(roToken, roSID, "1", "tools/call", fmt.Sprintf(
+		`{"name":"journal_list","arguments":{"project_id":%q,"limit":20}}`, projID))
+	roList := mcpToolResult(t, env)
+	if len(roList["entries"].([]any)) != 0 || roList["hidden"].(float64) < 1 {
+		t.Fatalf("project-only reader journal_list = %v", roList)
+	}
+
+	// Partial read scopes see only the matching entry classes, never the
+	// review/todo/message text outside their grant.
+	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", roID, projID),
+		`{"scopes":["project:read","review:read"]}`)
+	if code != 200 {
+		t.Fatalf("reader review grant: %d", code)
+	}
+	_, env = c.mcp(roToken, roSID, "2", "tools/call", fmt.Sprintf(
+		`{"name":"journal_list","arguments":{"project_id":%q,"limit":20}}`, projID))
+	roList = mcpToolResult(t, env)
+	visible := roList["entries"].([]any)
+	if len(visible) != 2 || roList["hidden"].(float64) < 1 {
+		t.Fatalf("review-scoped journal_list = %v", roList)
+	}
+	for _, raw := range visible {
+		kind := raw.(map[string]any)["kind"].(string)
+		if kind != "review_submitted" && kind != "review_resolved" {
+			t.Fatalf("review-scoped reader saw %s in %v", kind, roList)
+		}
+	}
+	_, env = c.mcp(roToken, roSID, "3", "tools/call", fmt.Sprintf(
+		`{"name":"journal_add","arguments":{"project_id":%q,"body":"should fail"}}`, projID))
+	if !strings.Contains(toolText(env), "missing scope: message:write") {
+		t.Fatalf("journal_add denial = %v", env)
+	}
+
+	// Humans outside the project cannot read the log.
+	outsider := &e2eClient{t: t, base: base}
+	registerUser(t, outsider, "journaloutsider")
+	code, denied := outsider.call("GET", "/api/projects/"+projID+"/journal", "")
+	if code != 403 {
+		t.Fatalf("outsider journal read = %d %v", code, denied)
+	}
+}

@@ -14,6 +14,7 @@ func TestRequiredScope(t *testing.T) {
 		"review.responded":     "review:read",
 		"github.ci":            "project:read",
 		"channel.created":      "project:read",
+		"journal.changed":      "project:read",
 		"future.event":         "project:read",
 	}
 	for typ, want := range cases {

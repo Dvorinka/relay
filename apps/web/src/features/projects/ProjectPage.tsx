@@ -2,6 +2,7 @@ import {
   ApiClientError,
   type AgentReview,
   type Issue,
+  type JournalEntry,
   type Project,
   type SearchResults,
   type Todo,
@@ -24,6 +25,7 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   CommitIcon,
   DownloadIcon,
   ExternalLinkIcon,
@@ -505,6 +507,33 @@ function MiniReview(props: { review: AgentReview; onOpen: () => void }) {
   );
 }
 
+const JOURNAL_KINDS: Record<string, { label: string; dot: string }> = {
+  note: { label: "note", dot: "bg-slate-400" },
+  work_started: { label: "started", dot: "bg-blue-500" },
+  work_finished: { label: "finished", dot: "bg-emerald-500" },
+  review_submitted: { label: "review", dot: "bg-violet-500" },
+  review_resolved: { label: "verdict", dot: "bg-amber-500" },
+  todo_done: { label: "todo", dot: "bg-emerald-500" },
+};
+
+function JournalCard(props: { entry: JournalEntry }) {
+  const meta = () =>
+    JOURNAL_KINDS[props.entry.kind] ?? { label: props.entry.kind, dot: "bg-slate-400" };
+  return (
+    <div class="rounded-lg border border-border bg-surface px-3 py-2">
+      <div class="flex items-center gap-2 text-[11px] text-muted">
+        <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dot}`} />
+        <span class="font-medium uppercase tracking-wide text-[10px]">{meta().label}</span>
+        <span class="truncate">{props.entry.actor.name}</span>
+        <span class="ml-auto shrink-0">{timeAgo(props.entry.created_at)}</span>
+      </div>
+      <p class="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-snug">
+        {props.entry.body}
+      </p>
+    </div>
+  );
+}
+
 // Discord-style rail search: field pinned above the issues list, results
 // scoped to this project swap in while typing; Esc/✕ returns to context.
 // Qualifier autocomplete — Discord-style: typing "from:" offers members,
@@ -821,6 +850,10 @@ function ContextRail(props: {
     () => props.project.id,
     async (id) => (await api.listTodos(id)).todos,
   );
+  const [journal, { refetch: refetchJournal }] = createResource(
+    () => props.project.id,
+    async (id) => (await api.listJournal(id, 12)).entries,
+  );
   const [repos] = createResource(
     () => props.project.id,
     async (id) => (await api.listProjectRepos(id)).repos,
@@ -839,6 +872,7 @@ function ContextRail(props: {
     if (e.type === "stream.resync") {
       refetchIssues();
       refetchTodos();
+      refetchJournal();
       refetchReviews();
       refetchAgents();
       refetchMembers();
@@ -848,6 +882,7 @@ function ContextRail(props: {
     if (e.project_id !== props.project.id) return;
     if (e.type.startsWith("issue.")) refetchIssues();
     if (e.type.startsWith("todo.")) refetchTodos();
+    if (e.type === "journal.changed") refetchJournal();
     if (e.type.startsWith("review.")) refetchReviews();
     if (e.type === "agent.changed") {
       refetchAgents();
@@ -923,6 +958,7 @@ function ContextRail(props: {
         { icon: CommitIcon, count: null, act: () => props.onOpenView("commits"), tip: "Recent commits" },
         { icon: UsersIcon, count: members.latest?.length ?? 0, act: toggleCollapsed, tip: "Members" },
         { icon: BotIcon, count: agents.latest?.length ?? 0, act: toggleCollapsed, tip: "Agents" },
+        { icon: ClockIcon, count: null, act: toggleCollapsed, tip: "Work journal" },
         { icon: CheckIcon, count: (todos.latest ?? []).filter((t) => !t.done).length, act: toggleCollapsed, tip: "Open todos" },
       ] as const,
   );
@@ -1120,6 +1156,23 @@ function ContextRail(props: {
           All reviews →
         </button>
       </RailSection>
+
+      <Show when={!net.isLocal()}>
+        <RailSection id="journal" label="Work journal">
+          <div class="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
+            <For
+              each={(journal.latest ?? []).slice(0, 12)}
+              fallback={
+                <p class="text-[12px] text-muted">
+                  Agent milestones and handoff notes will appear here.
+                </p>
+              }
+            >
+              {(entry) => <JournalCard entry={entry} />}
+            </For>
+          </div>
+        </RailSection>
+      </Show>
 
       <Show when={commits().length > 0 || (repos.latest?.length ?? 0) > 0}>
         <RailSection id="commits" label="Commits">

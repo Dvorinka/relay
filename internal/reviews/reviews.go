@@ -25,6 +25,7 @@ import (
 	"github.com/Dvorinka/relay/internal/events"
 	relaygithub "github.com/Dvorinka/relay/internal/github"
 	"github.com/Dvorinka/relay/internal/httpx"
+	"github.com/Dvorinka/relay/internal/journal"
 )
 
 const ctxProject = "relay.review_project"
@@ -47,6 +48,8 @@ type Service struct {
 	// GH mirrors human verdicts back to a linked pull request. Optional:
 	// self-hosted installs without GitHub keep the Relay-only flow.
 	GH *relaygithub.Service
+	// Journal receives durable verdict entries. Optional.
+	Journal *journal.Service
 }
 
 func NewService(log *zap.Logger, pool *pgxpool.Pool) *Service {
@@ -281,6 +284,20 @@ func (s *Service) handleRespond(c *gin.Context) {
 	s.log.Info("review answered",
 		zap.String("review", r.ID.String()), zap.String("status", req.Status))
 	s.publish(r.ProjectID, "review.responded", map[string]any{"review_id": r.ID.String(), "status": req.Status})
+	if s.Journal != nil {
+		verb := "Review approved"
+		if req.Status == StatusChangesRequested {
+			verb = "Changes requested"
+		}
+		entry := verb + ": " + r.Title
+		if note := strings.TrimSpace(req.Response); note != "" {
+			entry += "; " + note
+		}
+		if _, err := s.Journal.Append(c.Request.Context(), r.ProjectID, journal.KindReviewResolved,
+			journal.Clip(entry, 1000), journal.UserActor(auth.CurrentUser(c))); err != nil {
+			s.log.Warn("work journal append", zap.Error(err))
+		}
+	}
 	if s.GH != nil {
 		go s.mirrorVerdictToGitHub(r, req.Status, strings.TrimSpace(req.Response), auth.CurrentUser(c))
 	}

@@ -14,6 +14,7 @@ export type RegisterRequest = components["schemas"]["RegisterRequest"];
 export type Project = components["schemas"]["Project"];
 export type CreateProjectRequest = components["schemas"]["CreateProjectRequest"];
 export type ProjectOverview = components["schemas"]["ProjectOverview"];
+export type JournalEntry = components["schemas"]["JournalEntry"];
 export type Conversation = components["schemas"]["Conversation"];
 export type Message = components["schemas"]["Message"];
 export type OpsSummary =
@@ -1113,6 +1114,10 @@ export function createClient(
     // Todos
     listTodos: (projectId: string) =>
       request<{ todos: Todo[] }>(`/api/projects/${projectId}/todos`),
+    listJournal: (projectId: string, limit = 50) =>
+      request<{ entries: JournalEntry[] }>(
+        `/api/projects/${projectId}/journal?limit=${encodeURIComponent(String(limit))}`,
+      ),
     createTodo: (projectId: string, content: string, issueId?: string) =>
       post<Todo>(`/api/projects/${projectId}/todos`, {
         content,

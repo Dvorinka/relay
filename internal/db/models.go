@@ -490,6 +490,18 @@ type WebhookSubscription struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type WorkJournalEntry struct {
+	ID        pgtype.UUID        `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	AgentID   pgtype.UUID        `json:"agent_id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	ActorKind string             `json:"actor_kind"`
+	ActorName string             `json:"actor_name"`
+	Kind      string             `json:"kind"`
+	Body      string             `json:"body"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type Workspace struct {
 	ID        pgtype.UUID        `json:"id"`
 	Name      string             `json:"name"`

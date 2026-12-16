@@ -378,7 +378,7 @@ func confirm(verb string, raw json.RawMessage) {
 		}
 	}
 	pick(m)
-	for _, k := range []string{"message", "thread", "channel", "issue", "idea", "brief", "review"} {
+	for _, k := range []string{"message", "thread", "channel", "issue", "idea", "brief", "review", "entry"} {
 		if sub := asMap(m[k]); sub != nil {
 			before := len(bits)
 			pick(sub)
@@ -515,6 +515,20 @@ func render(kind string, raw json.RawMessage) {
 				mark = "x"
 			}
 			fmt.Printf("[%s] %s  %s\n", mark, str(m, "content"), str(m, "id"))
+		}
+	case "journal":
+		if n := num(top["hidden"]); n > 0 {
+			fmt.Printf("… %d entries hidden by your scopes\n", n)
+		}
+		for _, e := range rows("entries") {
+			m := asMap(e)
+			actor := asMap(m["actor"])
+			name := str(actor, "name")
+			if str(actor, "kind") == "agent" {
+				name += "·agent"
+			}
+			kind := strings.ReplaceAll(str(m, "kind"), "_", "-")
+			fmt.Printf("%s  %-16s %-18s %s\n", fmtTime(m["created_at"]), kind, name, str(m, "body"))
 		}
 	case "ideas":
 		for _, i := range rows("ideas") {
@@ -804,6 +818,8 @@ Work
   todo-done|todo-undo|todo-del <id>     update todos
   todo-set <id> <status>                set status (todo|in_progress|done)
   todo-sync <project_id> --file list.json   mirror your whole task list in one call
+  journal <project_id> [--limit n]        durable work log: what happened and when
+  journal-add <project_id> <body|->       append a decision/blocker/handoff note
   work-start <project_id> <title>       status message + progress thread
   work-stop <status_msg_id> [summary]   close the work status
   ask <message_id> <user> <question>    ask a person (thread + @mention)
@@ -1304,6 +1320,22 @@ Environment: RELAY_URL, RELAY_TOKEN.
 			fail("bad todo JSON:", err)
 		}
 		runOK("synced", "todo_sync", map[string]any{"project_id": pid, "items": items})
+
+	case "journal":
+		run("journal", "journal_list", map[string]any{
+			"project_id": need(args, 1, "project_id"),
+			"limit":      *flagLimit,
+		})
+
+	case "journal-add":
+		var text string
+		if len(args) > 2 {
+			text = args[2]
+		}
+		runOK("journaled", "journal_add", map[string]any{
+			"project_id": need(args, 1, "project_id"),
+			"body":       readArgBody(text),
+		})
 
 	case "work-start":
 		// work-start <project_id> <title> — status message + progress thread
@@ -2037,7 +2069,7 @@ func completionScript(shell string) string {
 	cmds := "guide whoami projects project activity unread inbox await await-event conversations mentionables messages read say react msg-edit msg-del " +
 		"pin unpin pins forward thread channel-new avatar issues " +
 		"issue issue-new issue-set todos todo-add todo-done todo-undo todo-del " +
-		"todo-set todo-sync work-start work-stop ask resolve events " +
+		"todo-set todo-sync journal journal-add work-start work-stop ask resolve events " +
 		"search files file-read attach gh reviews review review-submit review-await " +
 		"briefs brief brief-new brief-set brief-del brief-policy " +
 		"ideas idea idea-new idea-set idea-del idea-promote attachment redeem completion"

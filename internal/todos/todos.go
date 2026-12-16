@@ -17,6 +17,7 @@ import (
 	"github.com/Dvorinka/relay/internal/db"
 	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/httpx"
+	"github.com/Dvorinka/relay/internal/journal"
 )
 
 const ctxProject = "relay.todo_project"
@@ -27,6 +28,8 @@ type Service struct {
 	log *zap.Logger
 	// Bus publishes domain events for SSE subscribers. Optional.
 	Bus *events.Hub
+	// Journal receives durable completion entries. Optional.
+	Journal *journal.Service
 }
 
 func NewService(log *zap.Logger, pool *pgxpool.Pool) *Service {
@@ -202,11 +205,18 @@ func (s *Service) handleUpdate(c *gin.Context) {
 		}
 		params.IssueID = iid
 	}
-	if _, err := s.q.UpdateTodo(c.Request.Context(), params); err != nil {
+	row, err := s.q.UpdateTodo(c.Request.Context(), params)
+	if err != nil {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
 	s.publish(t.ProjectID, "todo.changed")
+	if t.Status != "done" && row.Status == "done" && s.Journal != nil {
+		if _, err := s.Journal.Append(c.Request.Context(), t.ProjectID, journal.KindTodoDone,
+			"Completed todo: "+row.Content, journal.UserActor(auth.CurrentUser(c))); err != nil {
+			s.log.Warn("work journal append", zap.Error(err))
+		}
+	}
 	c.JSON(http.StatusOK, s.todoByID(c, t.ID))
 }
 

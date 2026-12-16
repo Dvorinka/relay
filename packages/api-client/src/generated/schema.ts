@@ -2029,6 +2029,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{projectId}/journal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Append-only project work journal, newest first
+         * @description Durable milestones written by work_start/work_stop, review submission and verdicts, completed todos, and explicit agent notes. This is the answer to 'what did agents do overnight'.
+         */
+        get: operations["listJournal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{projectId}/reviews": {
         parameters: {
             query?: never;
@@ -3303,6 +3323,28 @@ export interface components {
              * @description Last authenticated MCP call; null means never seen.
              */
             last_seen_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description One immutable entry in the project's append-only work journal. Actor name/kind are snapshots so history survives account deletion. */
+        JournalEntry: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** @enum {string} */
+            kind: "note" | "work_started" | "work_finished" | "review_submitted" | "review_resolved" | "todo_done";
+            body: string;
+            actor: {
+                /** @enum {string} */
+                kind: "agent" | "user";
+                /**
+                 * Format: uuid
+                 * @description Agent or user id, when that account still existed at write time
+                 */
+                id?: string;
+                name: string;
+            };
             /** Format: date-time */
             created_at: string;
         };
@@ -8123,6 +8165,34 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    listJournal: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Journal entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["JournalEntry"][];
+                    };
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     listReviews: {
