@@ -63,6 +63,64 @@ type installToken struct {
 	expiry time.Time
 }
 
+// Provider is the source-control client surface behind a linked repository.
+// GitHub is the reference implementation; GitLab/Bitbucket can be added later
+// without changing any call site — a repo's provider column selects which
+// concrete client handles its issue/PR mirror, dev panel and actions surface.
+type Provider interface {
+	// repos
+	ListViewerRepos(ctx context.Context) ([]Repo, error)
+	ListInstallationRepos(ctx context.Context, installID int64) ([]Repo, error)
+
+	// issues
+	ListIssuesAll(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error)
+	ListIssues(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error)
+	ListIssuesWithState(ctx context.Context, installID int64, owner, repo, state string) ([]GHIssue, error)
+	ListIssuesRecently(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error)
+	GetIssue(ctx context.Context, installID int64, owner, repo string, number int) (*GHIssue, error)
+	CreateIssue(ctx context.Context, installID int64, owner, repo, title, body string) (*GHIssue, error)
+	SetIssueState(ctx context.Context, installID int64, owner, repo string, number int, state string) error
+	UpdateIssue(ctx context.Context, installID int64, owner, repo string, number int, patch IssuePatch) (*GHIssue, error)
+	CreateIssueComment(ctx context.Context, installID int64, owner, repo string, number int, body string) error
+	ListIssueComments(ctx context.Context, installID int64, owner, repo string, number int) ([]GHIssueComment, error)
+
+	// pull requests
+	ListPRs(ctx context.Context, installID int64, owner, repo string) ([]PR, error)
+	ListPRsWithState(ctx context.Context, installID int64, owner, repo, state string) ([]PR, error)
+	ListPRsAll(ctx context.Context, installID int64, owner, repo string) ([]PR, error)
+	ListPRsRecently(ctx context.Context, installID int64, owner, repo string) ([]PR, error)
+	GetPR(ctx context.Context, installID int64, owner, repo string, number int) (*PR, error)
+	CreatePR(ctx context.Context, installID int64, owner, repo, head, base, title, body string, draft bool) (*PR, error)
+	SetPRState(ctx context.Context, installID int64, owner, repo string, number int, state string) (*PR, error)
+	MergePR(ctx context.Context, installID int64, owner, repo string, number int, method, commitTitle, commitMessage string) (*MergeResult, error)
+	CreatePRReview(ctx context.Context, installID int64, owner, repo string, number int, event, body string) error
+	ListPRReviews(ctx context.Context, installID int64, owner, repo string, number int) ([]PRReview, error)
+	ListPRFiles(ctx context.Context, installID int64, owner, repo string, number int) ([]PRFile, error)
+	ListPRCommits(ctx context.Context, installID int64, owner, repo string, number int) ([]Commit, error)
+	ListPRCommentCounts(ctx context.Context, installID int64, owner, repo, state string) (map[int]int, error)
+
+	// CI / repo surface
+	ListCheckRuns(ctx context.Context, installID int64, owner, repo, sha string) ([]CheckRun, error)
+	ListBranches(ctx context.Context, installID int64, owner, repo string) ([]Branch, error)
+	ListCommits(ctx context.Context, installID int64, owner, repo, branch string) ([]Commit, error)
+	ListCommitsPaged(ctx context.Context, installID int64, owner, repo, branch string, perPage int) ([]Commit, error)
+	GetCommit(ctx context.Context, installID int64, owner, repo, sha string) (*CommitDetail, error)
+	RepoTree(ctx context.Context, installID int64, owner, repo, branch string) ([]TreeEntry, bool, error)
+	RepoFile(ctx context.Context, installID int64, owner, repo, path, branch string) (string, int64, error)
+	ListWorkflowRuns(ctx context.Context, installID int64, owner, repo string, perPage int) ([]WorkflowRun, error)
+	RerunWorkflowRun(ctx context.Context, installID int64, owner, repo string, runID int64) error
+
+	// labels / assignees / repo metadata
+	ListRepoLabels(ctx context.Context, installID int64, owner, repo string) ([]RepoLabel, error)
+	CreateRepoLabel(ctx context.Context, installID int64, owner, repo, name, color, description string) (*RepoLabel, error)
+	ListRepoAssignees(ctx context.Context, installID int64, owner, repo string) ([]GHUser, error)
+
+	IsPAT() bool
+}
+
+// compile-time check that GitHub's client satisfies the provider interface.
+var _ Provider = (*Client)(nil)
+
 func NewClient(appID int64, privateKey []byte) *Client {
 	return &Client{
 		hc:         &http.Client{Timeout: 15 * time.Second},

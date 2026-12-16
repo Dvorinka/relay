@@ -3556,11 +3556,11 @@ func (s *Service) ghRepo(ctx context.Context, req mcp.CallToolRequest) (db.Repos
 	return repos[0], nil
 }
 
-func (s *Service) ghClient(ctx context.Context) (*github.Client, error) {
+func (s *Service) ghClient(ctx context.Context, repo db.Repository) (github.Provider, error) {
 	if s.gh == nil {
 		return nil, errors.New("github integration unavailable")
 	}
-	return s.gh.Client(ctx)
+	return s.gh.ClientFor(ctx, repo)
 }
 
 func ghIssueJSON(i github.GHIssue, repo string) gin.H {
@@ -3584,7 +3584,7 @@ func (s *Service) ghListIssues(ctx context.Context, req mcp.CallToolRequest) (*m
 	}
 	author := strings.ToLower(strings.TrimSpace(req.GetString("author", "")))
 	query := strings.ToLower(strings.TrimSpace(req.GetString("q", "")))
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3616,7 +3616,7 @@ func (s *Service) ghGetIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3660,7 +3660,7 @@ func (s *Service) ghListPRs(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	author := strings.ToLower(strings.TrimSpace(req.GetString("author", "")))
 	query := strings.ToLower(strings.TrimSpace(req.GetString("q", "")))
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3696,7 +3696,7 @@ func (s *Service) ghGetPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3739,7 +3739,7 @@ func (s *Service) ghPRChecks(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3801,7 +3801,7 @@ func (s *Service) ghCreateIssue(ctx context.Context, req mcp.CallToolRequest) (*
 	if title == "" {
 		return mcp.NewToolResultError("title required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3832,7 +3832,7 @@ func (s *Service) ghCreatePR(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		return mcp.NewToolResultError("head and title required"), nil
 	}
 	base := req.GetString("base", r.DefaultBranch)
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3862,7 +3862,7 @@ func (s *Service) ghComment(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if num < 1 || body == "" {
 		return mcp.NewToolResultError("number and body required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3892,7 +3892,7 @@ func (s *Service) ghReviewPR(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	default:
 		return mcp.NewToolResultError("event must be APPROVE | REQUEST_CHANGES | COMMENT"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3912,7 +3912,7 @@ func (s *Service) ghSetPRState(ctx context.Context, req mcp.CallToolRequest) (*m
 	if num < 1 || (state != "open" && state != "closed") {
 		return mcp.NewToolResultError("number required; state must be open|closed"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3940,7 +3940,7 @@ func (s *Service) ghMergePR(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3959,7 +3959,7 @@ func (s *Service) ghCIRuns(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return errResult(err)
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3989,7 +3989,7 @@ func (s *Service) ghRerun(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if runID < 1 {
 		return mcp.NewToolResultError("run_id required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
