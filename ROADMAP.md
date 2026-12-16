@@ -556,8 +556,11 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   the explicit `channel:write` grant, idempotently by channel name. Existing
   message-writing agents receive the new scope in migration 0056; new
   invites expose it in the scope vocabulary.
-- **Work journal**: agents append to a per-project log (built on todos +
-  reviews) so "what did the agent do overnight" answers itself.
+- **Work journal**: shipped — migration 0057 adds an append-only project
+  journal. Work starts/finishes, completed todos, review submissions, and
+  human verdicts write entries automatically; `journal_add`/`journal_list`
+  expose explicit handoff notes and context recovery over MCP, the CLI, REST,
+  and the project rail. `journal.changed` is a project-read-scoped wake event.
 - **Multi-agent routing**: `@agent` mentions exist; add per-channel default
   agent + mention-targeted wake so the right agent picks up work.
 

@@ -43,7 +43,7 @@ var EventCatalog = []string{
 	"message.created",
 	"issue.created", "issue.updated",
 	"todo.created", "todo.updated",
-	"review.created", "review.responded",
+	"review.created", "review.responded", "journal.changed",
 	"attachment.created",
 	"project.created", "project.updated",
 }

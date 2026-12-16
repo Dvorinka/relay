@@ -337,6 +337,8 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `todo_update` | `todo-done|todo-undo|todo-set <id>` | flip state / set todo\|in_progress\|done |
 | `todo_delete` | `todo-del <id>` | remove |
 | `todo_sync` | `todo-sync <pid> --file list.json` | mirror your whole task list in one call |
+| `journal_list` | `journal <pid> [--limit n]` | durable work log, filtered by your message/review/issue read scopes; `hidden` counts omitted entries |
+| `journal_add` | `journal-add <pid> "note"` | append one concise note (`message:write`); routine milestones are journaled automatically — do not duplicate them |
 | — | `events` | SSE stream of granted-project events |
 
 ### GitHub & files
@@ -477,6 +479,7 @@ relay-cli issues abc-123                  # pick up tracked work
 relay-cli say abc-123 "Fixed the scroll regression — see Dvorinka/relay#17" \
   --reply 5e2c…                          # threaded reply to the ask
 relay-cli issue-set REL-4 status=done
+relay-cli journal-add abc-123 "handoff: migration committed; verify staging tomorrow"
 relay-cli review-submit abc-123 --file review.json
 relay-cli review-await rev-9 --timeout 120   # gate mode only
 ```

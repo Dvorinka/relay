@@ -84,6 +84,8 @@ relay-cli todo-add <project_id> "what remains"       # add
 relay-cli todo-done|todo-undo|todo-del <id>          # update
 relay-cli todo-set <id> in_progress                  # set status
 relay-cli todo-sync <project_id> --file list.json    # mirror the whole list
+relay-cli journal <project_id> [--limit 20]          # durable work log
+relay-cli journal-add <project_id> "handoff note"    # decision/blocker/context
 
 relay-cli work-start <project_id> "title"            # status msg + thread
 relay-cli work-stop <status_msg_id> ["summary"]      # close the status

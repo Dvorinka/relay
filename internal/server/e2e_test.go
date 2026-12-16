@@ -2457,7 +2457,7 @@ func TestMCPAgentSurface(t *testing.T) {
 	if anns["reply"] == nil {
 		t.Fatal("reply alias not registered")
 	}
-	for _, name := range []string{"get_messages", "activity", "list_unread", "whoami", "await_review", "await_message", "await_event", "inbox", "search_messages", "list_issues"} {
+	for _, name := range []string{"get_messages", "activity", "list_unread", "whoami", "await_review", "await_message", "await_event", "inbox", "search_messages", "list_issues", "journal_list"} {
 		a := anns[name]
 		if a == nil || a["readOnlyHint"] != true || a["destructiveHint"] == true {
 			t.Fatalf("%s annotations = %v, want readOnly+non-destructive", name, a)

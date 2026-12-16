@@ -934,6 +934,7 @@ const impl = {
   listTodos: async (projectId: string) => ({
     todos: db.todos.filter((t) => projectOf(t) === projectId),
   }),
+  listJournal: async () => ({ entries: [] }),
   createTodo: async (
     projectId: string,
     content: string,

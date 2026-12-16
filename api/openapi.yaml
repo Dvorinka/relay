@@ -24,6 +24,7 @@ tags:
   - name: mcp
   - name: github
   - name: todos
+  - name: journal
   - name: ideas
   - name: briefs
   - name: reviews
@@ -3411,6 +3412,30 @@ paths:
                 properties:
                   deleted: { type: integer }
 
+  /api/projects/{projectId}/journal:
+    get:
+      operationId: listJournal
+      summary: Append-only project work journal, newest first
+      description: "Durable milestones written by work_start/work_stop, review submission and verdicts, completed todos, and explicit agent notes. This is the answer to 'what did agents do overnight'."
+      tags: [journal]
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: Journal entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/JournalEntry" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/projects/{projectId}/reviews:
     get:
       operationId: listReviews
@@ -5207,6 +5232,26 @@ components:
           type: ["string", "null"]
           format: date-time
           description: Last authenticated MCP call; null means never seen.
+        created_at: { type: string, format: date-time }
+
+    JournalEntry:
+      type: object
+      description: "One immutable entry in the project's append-only work journal. Actor name/kind are snapshots so history survives account deletion."
+      required: [id, project_id, kind, body, actor, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [note, work_started, work_finished, review_submitted, review_resolved, todo_done]
+        body: { type: string, maxLength: 1000 }
+        actor:
+          type: object
+          required: [kind, name]
+          properties:
+            kind: { type: string, enum: [agent, user] }
+            id: { type: string, format: uuid, description: "Agent or user id, when that account still existed at write time" }
+            name: { type: string }
         created_at: { type: string, format: date-time }
 
     AgentReview:
