@@ -214,13 +214,9 @@ func (c *BitbucketClient) listRepos(ctx context.Context, path string) ([]Repo, e
 		}
 		next = page.Next
 		if next != "" {
-			// strip base URL, keep path
-			if u, err := url.Parse(next); err == nil {
-				next = u.Path
-				if u.RawQuery != "" {
-					next += "?" + u.RawQuery
-				}
-			}
+			// page.Next is an absolute URL; keep the path relative to baseURL
+			// so c.do's baseURL prepend doesn't duplicate /2.0
+			next = strings.TrimPrefix(next, c.baseURL)
 		}
 	}
 	return out, nil
@@ -271,12 +267,7 @@ func (c *BitbucketClient) bbIssues(ctx context.Context, owner, repo, state strin
 		}
 		next = page.Next
 		if next != "" {
-			if u, err := url.Parse(next); err == nil {
-				next = u.Path
-				if u.RawQuery != "" {
-					next += "?" + u.RawQuery
-				}
-			}
+			next = strings.TrimPrefix(next, c.baseURL)
 		}
 	}
 	return out, nil
@@ -444,12 +435,7 @@ func (c *BitbucketClient) bbPRs(ctx context.Context, owner, repo, state string, 
 		}
 		next = page.Next
 		if next != "" {
-			if u, err := url.Parse(next); err == nil {
-				next = u.Path
-				if u.RawQuery != "" {
-					next += "?" + u.RawQuery
-				}
-			}
+			next = strings.TrimPrefix(next, c.baseURL)
 		}
 	}
 	return out, nil
