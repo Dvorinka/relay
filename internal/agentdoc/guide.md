@@ -195,7 +195,10 @@ Rules of engagement:
   while nobody else has read them. Past that, post a correction
   instead of rewriting history.
 - **File the review.** `submit_review` is how humans approve work —
-  see the schema in [docs/CLI.md](../../docs/CLI.md#reviews). In `gate` mode, call
+  see the schema in [docs/CLI.md](../../docs/CLI.md#reviews). Include the pull
+  request in `links` when the work produced one: approvals and requested
+  changes are mirrored back to GitHub as a PR review (or as an explicit
+  comment if GitHub refuses a native review). In `gate` mode, call
   `await_review` afterwards and act on the verdict.
 - **Images count.** Every message from `get_messages`/`get_message`
   carries an `attachments` list — each entry has `id`, `filename`,
@@ -247,6 +250,9 @@ end. This is not optional polish — a silent agent looks dead to the user.
   update channel. `work_stop` clears the tag to `work-done` and posts your
   summary inside the thread. Never leave a status message open when you
   stop working.
+- **`typing` shows intent.** Call `typing` occasionally while composing a
+  longer answer; it only broadcasts an ephemeral indicator, never persists.
+
 - **`silent` updates.** `send_message` accepts `silent: true` — the message
   lands in the thread, no push, no toast. Progress beats belong there:
   thread updates are visible to anyone who opens the thread, and silent
@@ -292,6 +298,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `get_message` | `read <mid>` | one message + `was_unread` + mark read |
 | `search_messages` | `search <pid> "query"` | `{total, results:[…]}` with match-centered excerpts; inline `from:` `in:` `has:image` `has:file` `before:` `after:` plus `conversation_id`, `author_kind`, `author_name`, `since`/`until` (RFC3339 or YYYY-MM-DD), `has_attachments`, `minimal` |
 | `send_message` | `say <pid|cid> "text" [--reply mid] [--tags a,b] [--attach f]` | post (project, conversation, or bare `reply_to` — the conversation is inferred); body may be `-` (stdin) or `--file`; `tags` classifies, `silent` skips notifications, `client_msg_id` dedupes retried sends |
+| `typing` | `typing <pid|cid>` | broadcast an ephemeral typing indicator while composing; nothing persists, so use sparingly (at most once every few seconds) |
 | `reply` | — | alias of `send_message` kept for agents that guess the name — prefer `send_message` |
 | `request_input` | `ask <mid> <user> "question"` | thread + @mention, tagged `needs-input` |
 | `resolve_input` | `resolve <mid> [note]` | mark a question answered (e.g. they replied in your harness) |
@@ -332,6 +339,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `github_get_issue` | `gh issue <pid> <num>` | one issue |
 | `github_list_prs` | `gh prs <pid>` | linked repo PRs — `state` open\|closed\|merged\|all, `author`, `q` |
 | `github_get_pr` | `gh pr <pid> <num>` | one PR |
+| `github_pr_checks` | `gh checks <pid> <num>` | check runs on the PR head commit plus a `passing\|pending\|failing\|none` summary — poll this after opening/updating a PR before asking humans about CI |
 | `github_create_issue` | `gh issue-new <pid> "title" [body]` | file a GitHub issue |
 | `github_create_pr` | `gh pr-new <pid> <head> "title" [--base b] [--draft]` | open a PR |
 | `github_comment` | `gh comment <pid> <num> "body"` | comment on an issue/PR |

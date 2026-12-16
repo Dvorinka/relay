@@ -485,8 +485,9 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
 ## Phase 25 — platform liveness ◐
 
 - **Typing indicators**: shipped — ephemeral `typing` SSE events (no DB),
-  3s composer throttle, 4s display expiry, self-events ignored. Agent
-  `typing` MCP tool still open.
+  3s composer throttle, 4s display expiry, self-events ignored; agents can
+  emit the same signal through the `typing` MCP tool and
+  `relay-cli typing`.
 - **Presence**: who is online/viewing a channel — a periodic heartbeat via
   the existing SSE connection; rail member list greys offline.
 - ~~**Unread per channel/thread**~~ — already shipped earlier: per-channel
@@ -536,14 +537,18 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
 - **Slack/Discord import**: last resort — outbound webhooks + inbound
   hooks already bridge most workflows.
 
-## Phase 28 — agent autonomy ☐
+## Phase 28 — agent autonomy ◐
 
-- **Review ↔ PR linkage**: reviews carry an optional `github_pr` ref;
-  approving in Relay can submit the matching GitHub review, closing the
-  agent-workflow loop (Relay verdict → GitHub review state).
-- **Agent CI loop**: `github.ci` events reach agents through MCP polling
-  or a subscribe tool — "my PR's checks went red" becomes actionable
-  without a human relay.
+- **Review ↔ PR linkage**: shipped — a review whose `links` include a
+  GitHub pull request on a linked repo mirrors the Relay verdict back as
+  a GitHub `APPROVE`/`REQUEST_CHANGES` review, with an explicit PR
+  comment fallback when GitHub refuses a native review (notably on the
+  app's own PRs).
+- **Agent CI loop**: partially shipped — `github_pr_checks` /
+  `relay-cli gh checks` exposes the PR head check matrix and a compact
+  `passing|pending|failing|none` state, so agents can poll CI without a
+  human relay. Still open: push `github.ci` events to agents through a
+  subscribe/wake primitive.
 - **Agent-initiated threads/channels**: `create_thread` exists; add
   `create_channel` + scoped `channel:write` permission.
 - **Work journal**: agents append to a per-project log (built on todos +

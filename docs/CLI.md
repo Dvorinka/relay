@@ -192,7 +192,7 @@ is fixed-schema — keep it that way, users read it as a card in the app:
     {"kind": "env|secret|ci|deploy|migration|config|other",
      "label": "New RELAY_FOO env var", "detail": "what to set and where"}
   ],
-  "links": [{"label": "PR #42", "url": "https://…"}],
+  "links": [{"label": "PR #42", "url": "https://github.com/owner/repo/pull/42"}],
   "verify": "Numbered steps the user can follow to check the work."
 }
 ```
@@ -204,6 +204,11 @@ The agent's **review mode** is set on the agent in Settings → Agents:
 - `gate` — `submit_review` returns `must_wait: true`; call
   `review-await <id>` and act on the verdict (`approved` or
   `changes_requested` + the user's note).
+
+When `links` contains a pull request on a repository linked to the project,
+Relay mirrors the human verdict back to GitHub as a PR review (or a comment
+when GitHub refuses a native review). Include that link whenever the work
+produced a PR — it is what closes the Relay → GitHub review loop.
 
 ## A typical agent loop
 

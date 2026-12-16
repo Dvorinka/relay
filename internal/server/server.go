@@ -84,6 +84,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	issueSvc.GH = ghSvc
 	todoSvc := todos.NewService(log, pool)
 	reviewSvc := reviews.NewService(log, pool)
+	reviewSvc.GH = ghSvc
 	avSvc := avatars.NewService(log, pool, store, cfg.Limited)
 	hub := events.New()
 	projSvc.Bus = hub
