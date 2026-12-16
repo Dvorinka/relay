@@ -488,8 +488,11 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   3s composer throttle, 4s display expiry, self-events ignored; agents can
   emit the same signal through the `typing` MCP tool and
   `relay-cli typing`.
-- **Presence**: who is online/viewing a channel — a periodic heartbeat via
-  the existing SSE connection; rail member list greys offline.
+- **Presence**: shipped — online state follows real `/events` connections,
+  offline members grey out in the project rail, and live tabs heartbeat
+  project-scoped viewing state (`presence.viewing` carries only user +
+  conversation ids). Multi-tab viewing is a set, expired/closed sessions
+  retract automatically, and the member row labels the channel being viewed.
 - ~~**Unread per channel/thread**~~ — already shipped earlier: per-channel
   badges live in the rail via `useUnreadConversations`.
 - **Draft attachment preservation**: shipped — upload-on-stage, ids +

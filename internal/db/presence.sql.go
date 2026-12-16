@@ -11,6 +11,35 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const listProjectVisibleUserIDs = `-- name: ListProjectVisibleUserIDs :many
+select wm.user_id
+from projects p
+join workspace_members wm on wm.workspace_id = p.workspace_id
+where p.id = $1
+`
+
+// every workspace member able to see this project — the visibility envelope
+// for project-scoped presence data
+func (q *Queries) ListProjectVisibleUserIDs(ctx context.Context, projectID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listProjectVisibleUserIDs, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var user_id pgtype.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUserProjectIDs = `-- name: ListUserProjectIDs :many
 select p.id
 from projects p

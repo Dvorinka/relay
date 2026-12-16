@@ -16,3 +16,11 @@ select distinct wm2.user_id
 from workspace_members wm
 join workspace_members wm2 on wm2.workspace_id = wm.workspace_id
 where wm.user_id = sqlc.arg(user_id);
+
+-- name: ListProjectVisibleUserIDs :many
+-- every workspace member able to see this project — the visibility envelope
+-- for project-scoped presence data
+select wm.user_id
+from projects p
+join workspace_members wm on wm.workspace_id = p.workspace_id
+where p.id = sqlc.arg(project_id);
