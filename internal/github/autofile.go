@@ -105,8 +105,8 @@ func (s *Service) maybeAutoFile(projectID uuid.UUID, msg gin.H) {
 		return
 	}
 	repo := repos[0]
-	if _, err := s.githubClient(ctx); err != nil {
-		return // GitHub app not connected on this server
+	if _, err := s.ClientFor(ctx, repo); err != nil {
+		return // provider not connected on this server
 	}
 
 	title := firstLineOf(report, 100)
@@ -131,7 +131,7 @@ var errAlreadyFiled = errors.New("message already filed on GitHub")
 // provenance, and reply in the source conversation with the link.
 func (s *Service) fileMessage(ctx context.Context, repo db.Repository, conv db.Conversation,
 	msgID, authorID pgtype.UUID, authorName, title, report, activityKind string) (*GHIssue, error) {
-	cli, err := s.githubClient(ctx)
+	cli, err := s.ClientFor(ctx, repo)
 	if err != nil {
 		return nil, err
 	}

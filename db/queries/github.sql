@@ -30,9 +30,9 @@ select * from github_installations where workspace_id = sqlc.arg(workspace_id);
 select * from github_installations where installation_id = sqlc.arg(installation_id);
 
 -- name: UpsertRepoLink :one
-insert into repositories (project_id, installation_id, owner, name, default_branch, linked_by)
+insert into repositories (project_id, installation_id, owner, name, default_branch, linked_by, provider)
 values (sqlc.arg(project_id), sqlc.arg(installation_id), sqlc.arg(owner), sqlc.arg(name),
-        sqlc.arg(default_branch), sqlc.arg(linked_by))
+        sqlc.arg(default_branch), sqlc.arg(linked_by), sqlc.arg(provider))
 on conflict (installation_id, owner, name) do update set project_id = excluded.project_id
 returning *;
 

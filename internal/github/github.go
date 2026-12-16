@@ -336,6 +336,21 @@ func (s *Service) resetClient() {
 	s.mu.Unlock()
 }
 
+// clientFor returns the source-control client responsible for a linked
+// repository, selected by the repo's provider column. GitHub is the only
+// implemented provider; GitLab/Bitbucket link cleanly once their clients
+// exist — until then they fail loud with "not implemented" instead of being
+// served GitHub API calls by mistake.
+func (s *Service) ClientFor(ctx context.Context, repo db.Repository) (Provider, error) {
+	switch repo.Provider {
+	case "github", "":
+		// Empty provider means a pre-0061 link — treat as GitHub.
+		return s.Client(ctx)
+	default:
+		return nil, fmt.Errorf("provider %q not implemented", repo.Provider)
+	}
+}
+
 // ghCLIToken shells out to the GitHub CLI for a token. Returns "" when gh is
 // absent or unauthenticated — callers treat that as "no provider".
 func ghCLIToken(ctx context.Context) (string, error) {
@@ -545,7 +560,8 @@ func repoJSON(r db.Repository) gin.H {
 	return gin.H{
 		"id": r.ID, "owner": r.Owner, "name": r.Name,
 		"full_name": r.Owner + "/" + r.Name, "default_branch": r.DefaultBranch,
-		"installation_id": r.InstallationID, "url": "https://github.com/" + r.Owner + "/" + r.Name,
+		"installation_id": r.InstallationID, "provider": r.Provider,
+		"url": "https://github.com/" + r.Owner + "/" + r.Name,
 	}
 }
 
@@ -556,12 +572,17 @@ func (s *Service) handleLinkRepo(c *gin.Context) {
 		Owner          string `json:"owner" binding:"required"`
 		Name           string `json:"name" binding:"required"`
 		DefaultBranch  string `json:"default_branch"`
+		Provider       string `json:"provider"`
 	}
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
 	if req.DefaultBranch == "" {
 		req.DefaultBranch = "main"
+	}
+	provider := req.Provider
+	if provider == "" {
+		provider = "github" // pre-0061 links and new links default to GitHub
 	}
 	if req.InstallationID == 0 {
 		// Personal-token modes (GITHUB_TOKEN or local `gh`) have no real
@@ -593,7 +614,7 @@ func (s *Service) handleLinkRepo(c *gin.Context) {
 	row, err := s.q.UpsertRepoLink(c.Request.Context(), db.UpsertRepoLinkParams{
 		ProjectID: p.ID, InstallationID: req.InstallationID,
 		Owner: req.Owner, Name: req.Name, DefaultBranch: req.DefaultBranch,
-		LinkedBy: uid,
+		Provider: provider, LinkedBy: uid,
 	})
 	if err != nil {
 		s.log.Error("link repo", zap.Error(err))
@@ -637,7 +658,6 @@ func (s *Service) handleDevelopment(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cli, cliErr := s.githubClient(c.Request.Context())
 	type repoPanel struct {
 		Repo    gin.H   `json:"repo"`
 		Issues  []gin.H `json:"issues"`
@@ -648,8 +668,9 @@ func (s *Service) handleDevelopment(c *gin.Context) {
 	panels := make([]repoPanel, 0, len(repos))
 	for _, r := range repos {
 		panel := repoPanel{Repo: repoJSON(r), Issues: []gin.H{}, PRs: []gin.H{}, Commits: []gin.H{}}
+		cli, cliErr := s.ClientFor(c.Request.Context(), r)
 		if cliErr != nil {
-			panel.Error = "github app not registered"
+			panel.Error = cliErr.Error()
 			panels = append(panels, panel)
 			continue
 		}
@@ -729,9 +750,9 @@ func (s *Service) handlePullDetail(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -884,9 +905,9 @@ func (s *Service) handlePullMerge(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "method must be merge, squash, or rebase")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -944,9 +965,9 @@ func (s *Service) handlePullState(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number and state (open|closed) are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -996,9 +1017,9 @@ func (s *Service) handlePullReview(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "event must be APPROVE, REQUEST_CHANGES, or COMMENT")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1019,9 +1040,9 @@ func (s *Service) handleActions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1059,9 +1080,9 @@ func (s *Service) handleActionRerun(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "run_id is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1089,9 +1110,9 @@ func (s *Service) handleCreateGitHubIssue(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "title is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1136,9 +1157,9 @@ func (s *Service) handleCreatePull(c *gin.Context) {
 	if req.Base == "" {
 		req.Base = repo.DefaultBranch
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1173,9 +1194,9 @@ func (s *Service) handleIssueDetail(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1242,9 +1263,9 @@ func (s *Service) handleIssueState(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number and state open|closed are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1266,9 +1287,9 @@ func (s *Service) handleRepoLabels(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1312,9 +1333,9 @@ func (s *Service) handleCreateLabel(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "color must be a 6-char hex")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1338,9 +1359,9 @@ func (s *Service) handleRepoAssignees(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1379,9 +1400,9 @@ func (s *Service) handleIssueUpdate(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number plus at least one field to update are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1430,9 +1451,9 @@ func (s *Service) handleIssueComment(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number and body are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1470,11 +1491,6 @@ func (s *Service) handleWorkspacePulls(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
-	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
-		return
-	}
 	type result struct {
 		idx   int
 		pulls []gin.H
@@ -1492,6 +1508,23 @@ func (s *Service) handleWorkspacePulls(c *gin.Context) {
 			defer wg.Done()
 			for i := range jobs {
 				r := repos[i]
+				repo := db.Repository{
+					ID:             r.ID,
+					ProjectID:      r.ProjectID,
+					InstallationID: r.InstallationID,
+					Owner:          r.Owner,
+					Name:           r.Name,
+					DefaultBranch:  r.DefaultBranch,
+					LinkedBy:       r.LinkedBy,
+					CreatedAt:      r.CreatedAt,
+					Provider:       r.Provider,
+				}
+				cli, err := s.ClientFor(c.Request.Context(), repo)
+				if err != nil {
+					s.log.Warn("workspace pulls", zap.String("repo", r.Owner+"/"+r.Name), zap.Error(err))
+					results <- result{i, nil}
+					continue
+				}
 				ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 				prs, err := cli.ListPRsWithState(ctx, r.InstallationID, r.Owner, r.Name, state)
 				// Comment counts ride the issues endpoint — best-effort, a
@@ -1591,11 +1624,6 @@ func (s *Service) handleWorkspaceIssues(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
-	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
-		return
-	}
 	type result struct {
 		idx    int
 		issues []gin.H
@@ -1613,6 +1641,23 @@ func (s *Service) handleWorkspaceIssues(c *gin.Context) {
 			defer wg.Done()
 			for i := range jobs {
 				r := repos[i]
+				repo := db.Repository{
+					ID:             r.ID,
+					ProjectID:      r.ProjectID,
+					InstallationID: r.InstallationID,
+					Owner:          r.Owner,
+					Name:           r.Name,
+					DefaultBranch:  r.DefaultBranch,
+					LinkedBy:       r.LinkedBy,
+					CreatedAt:      r.CreatedAt,
+					Provider:       r.Provider,
+				}
+				cli, err := s.ClientFor(c.Request.Context(), repo)
+				if err != nil {
+					s.log.Warn("workspace issues", zap.String("repo", r.Owner+"/"+r.Name), zap.Error(err))
+					results <- result{i, nil}
+					continue
+				}
 				ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 				list, err := cli.ListIssuesWithState(ctx, r.InstallationID, r.Owner, r.Name, state)
 				if err != nil {
@@ -1699,9 +1744,9 @@ func (s *Service) handleCommits(c *gin.Context) {
 	}
 	branch := c.DefaultQuery("branch", repo.DefaultBranch)
 	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50"))
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1736,9 +1781,9 @@ func (s *Service) handleCommitDetail(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "sha is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1784,9 +1829,9 @@ func (s *Service) handleBranches(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -2354,7 +2399,7 @@ func (s *Service) handleImport(c *gin.Context) {
 
 // importRepo pulls issues and PRs for one linked repo. Errors are recorded
 // per repo so one bad repo does not sink the whole import.
-func (s *Service) importRepo(ctx context.Context, cli *Client, repo db.Repository) gin.H {
+func (s *Service) importRepo(ctx context.Context, cli Provider, repo db.Repository) gin.H {
 	res := gin.H{"issues": gin.H{"created": 0, "updated": 0},
 		"prs": gin.H{"created": 0, "updated": 0}}
 
@@ -2700,9 +2745,9 @@ func (s *Service) handleRepoTree(c *gin.Context) {
 	if !ok {
 		return
 	}
-	client, err := s.Client(c.Request.Context())
+	client, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusServiceUnavailable, "github_unavailable", "github app not configured")
+		httpx.Error(c, http.StatusServiceUnavailable, "provider_unavailable", "source-control provider not configured")
 		return
 	}
 	tree, truncated, err := client.RepoTree(c.Request.Context(),

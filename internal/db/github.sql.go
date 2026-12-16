@@ -645,9 +645,9 @@ func (q *Queries) UpsertInstallation(ctx context.Context, arg UpsertInstallation
 }
 
 const upsertRepoLink = `-- name: UpsertRepoLink :one
-insert into repositories (project_id, installation_id, owner, name, default_branch, linked_by)
+insert into repositories (project_id, installation_id, owner, name, default_branch, linked_by, provider)
 values ($1, $2, $3, $4,
-        $5, $6)
+        $5, $6, $7)
 on conflict (installation_id, owner, name) do update set project_id = excluded.project_id
 returning id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider
 `
@@ -659,6 +659,7 @@ type UpsertRepoLinkParams struct {
 	Name           string      `json:"name"`
 	DefaultBranch  string      `json:"default_branch"`
 	LinkedBy       pgtype.UUID `json:"linked_by"`
+	Provider       string      `json:"provider"`
 }
 
 func (q *Queries) UpsertRepoLink(ctx context.Context, arg UpsertRepoLinkParams) (Repository, error) {
@@ -669,6 +670,7 @@ func (q *Queries) UpsertRepoLink(ctx context.Context, arg UpsertRepoLinkParams) 
 		arg.Name,
 		arg.DefaultBranch,
 		arg.LinkedBy,
+		arg.Provider,
 	)
 	var i Repository
 	err := row.Scan(
