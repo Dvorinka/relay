@@ -310,6 +310,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `pin_message` | `pin <mid>` / `unpin <mid>` | pin or unpin |
 | `list_pins` | `pins <pid|cid>` | pinned messages |
 | `forward_message` | `forward <mid> <pid>` | copy into another granted project |
+| `create_channel` | `channel-new <pid> "name"` | persistent channel in the project; same-name calls return the existing channel with `created:false` — requires `channel:write` |
 | `create_thread` | `thread <mid> [--title t]` | side conversation on a message; `ttl_hours` sets expiry (default 5 days, negative = permanent) |
 | `mark_message_read` | `read <mid>` | read receipt |
 | `get_attachment` | `attachment <id> [--out f]` | download bytes |

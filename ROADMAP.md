@@ -549,8 +549,11 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   `passing|pending|failing|none` state, so agents can poll CI without a
   human relay. Still open: push `github.ci` events to agents through a
   subscribe/wake primitive.
-- **Agent-initiated threads/channels**: `create_thread` exists; add
-  `create_channel` + scoped `channel:write` permission.
+- **Agent-initiated threads/channels**: shipped — `create_thread` already
+  existed; `create_channel` now creates persistent project channels under
+  the explicit `channel:write` grant, idempotently by channel name. Existing
+  message-writing agents receive the new scope in migration 0056; new
+  invites expose it in the scope vocabulary.
 - **Work journal**: agents append to a per-project log (built on todos +
   reviews) so "what did the agent do overnight" answers itself.
 - **Multi-agent routing**: `@agent` mentions exist; add per-channel default

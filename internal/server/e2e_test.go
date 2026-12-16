@@ -2494,6 +2494,35 @@ func TestMCPAgentSurface(t *testing.T) {
 		t.Fatalf("missing body error = %q", got)
 	}
 
+	// --- create_channel is scope-gated, then idempotent by name ---
+	env = callTool("42", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"agent ops"}`, projID))
+	if got := toolText(env); got != "missing scope: channel:write" {
+		t.Fatalf("create_channel without scope = %q", got)
+	}
+	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", agentID, projID),
+		`{"scopes":["project:read","message:read","message:write","issue:read","channel:write"]}`)
+	if code != 200 {
+		t.Fatalf("channel:write grant: %d", code)
+	}
+	env = callTool("43", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"  agent   ops  "}`, projID))
+	ch := toolMap(env)["channel"].(map[string]any)
+	if toolMap(env)["created"] != true || ch["name"] != "agent ops" {
+		t.Fatalf("create_channel = %v", toolMap(env))
+	}
+	channelID := ch["id"].(string)
+	env = callTool("44", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"AGENT OPS"}`, projID))
+	again := toolMap(env)
+	if again["created"] != false || again["channel"].(map[string]any)["id"] != channelID {
+		t.Fatalf("create_channel idempotency = %v", again)
+	}
+	code, chans := c.call("GET", "/api/projects/"+projID+"/channels", "")
+	if code != 200 || len(chans["channels"].([]any)) != 1 {
+		t.Fatalf("agent-created channel missing from REST list: %d %v", code, chans)
+	}
+
 	// --- reply alias posts as child of reply_to with no conversation_id ---
 	env = callTool("5", "reply",
 		fmt.Sprintf(`{"body":"alias reply","reply_to":%q}`, msgU))

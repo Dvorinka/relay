@@ -525,6 +525,12 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("message_id", mcp.Required()),
 	), s.deleteMessage)
 
+	s.addTool(srv, mcp.NewTool("create_channel",
+		mcp.WithDescription("Create a persistent named channel in a granted project (requires channel:write). Names are unique per project case-insensitively; calling with an existing name returns that channel with created=false instead of failing, so retries are safe."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithString("name", mcp.Required(), mcp.Description("1-60 chars; whitespace is trimmed/collapsed")),
+	), s.createChannel)
+
 	s.addTool(srv, mcp.NewTool("create_thread",
 		mcp.WithDescription("Open (or get) the thread rooted at a message: a focused side conversation. Use it for anything bigger than a quick answer — plans in progress, multi-step work, open questions, anything that needs back-and-forth — so the channel stays readable. Posts a 'started a thread' notice into the channel. One thread per message; threads cannot nest. Afterwards post into it via send_message with conversation_id=<thread id>."),
 		mcp.WithString("message_id", mcp.Required()),
@@ -2666,6 +2672,75 @@ func (s *Service) postThreadNotice(ctx context.Context, parentConvID, threadID p
 
 // createThread mirrors POST /messages/:id/thread: idempotent per parent
 // message, titles fall back to the excerpt, nesting is refused.
+func cleanChannelName(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.Join(strings.Fields(v), " ")
+	if len([]rune(v)) < 1 || len([]rune(v)) > 60 {
+		return ""
+	}
+	return v
+}
+
+func mcpChannelJSON(conv db.Conversation) gin.H {
+	return gin.H{
+		"id": conv.ID.String(), "conversation_id": conv.ID.String(),
+		"project_id": conv.ProjectID.String(), "kind": conv.Kind,
+		"name": conv.Title.String, "agents_blocked": conv.AgentsBlocked,
+		"intake_mode": conv.IntakeMode, "created_at": conv.CreatedAt.Time,
+	}
+}
+
+// createChannel gives agents the same structural primitive humans have:
+// durable workspaces for long-running work, not one thread per task. The
+// unique index makes retries naturally idempotent.
+func (s *Service) createChannel(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	pid, err := uuidArg(req, "project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := s.scope(ctx, pid, "channel:write"); err != nil {
+		return errResult(err)
+	}
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	name = cleanChannelName(name)
+	if name == "" {
+		return mcp.NewToolResultError("channel name must be 1-60 characters"), nil
+	}
+	conv, err := s.q.CreateChannel(ctx, db.CreateChannelParams{
+		ProjectID: pid, Title: pgtype.Text{String: name, Valid: true},
+		CreatedByAgent: agent(ctx).ID,
+	})
+	created := true
+	if errors.Is(err, pgx.ErrNoRows) {
+		created = false
+		rows, lerr := s.q.ListChannels(ctx, pid)
+		if lerr != nil {
+			return errResult(lerr)
+		}
+		found := false
+		for _, ch := range rows {
+			if strings.EqualFold(ch.Title.String, name) {
+				conv = ch
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errResult(errors.New("channel conflict but existing channel not found"))
+		}
+	} else if err != nil {
+		return errResult(err)
+	}
+	out := mcpChannelJSON(conv)
+	if created {
+		s.publishPID(pid, "channel.created", map[string]any{"channel": out})
+	}
+	return jsonResult(gin.H{"channel": out, "created": created})
+}
+
 func (s *Service) createThread(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	mid, err := uuidArg(req, "message_id")
 	if err != nil {

@@ -5166,6 +5166,7 @@ components:
         - file:read
         - brief:read
         - brief:write
+        - channel:write
 
     AgentGrant:
       type: object

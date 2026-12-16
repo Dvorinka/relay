@@ -107,8 +107,9 @@ limit 100;
 
 -- name: CreateChannel :one
 -- named side conversation inside a project; name is unique per project
-insert into conversations (project_id, kind, title, created_by_user)
-values (sqlc.arg(project_id), 'channel', sqlc.arg(title), sqlc.narg(created_by_user))
+insert into conversations (project_id, kind, title, created_by_user, created_by_agent)
+values (sqlc.arg(project_id), 'channel', sqlc.arg(title),
+        sqlc.narg(created_by_user), sqlc.narg(created_by_agent))
 on conflict (project_id, lower(title)) where kind = 'channel' do nothing
 returning *;
 
