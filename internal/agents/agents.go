@@ -31,7 +31,7 @@ var Scopes = map[string]bool{
 	"attachment:read": true, "attachment:write": true,
 	"issue:read": true, "issue:write": true,
 	"review:read": true, "review:write": true, "file:read": true,
-	"brief:read": true, "brief:write": true,
+	"brief:read": true, "brief:write": true, "channel:write": true,
 }
 
 // ReviewModes is the valid set for agents.review_mode: 'gate' makes the
@@ -45,7 +45,7 @@ var DefaultInviteScopes = []string{
 	"project:read", "message:read", "message:write",
 	"attachment:read", "attachment:write",
 	"issue:read", "issue:write", "review:read", "review:write",
-	"file:read", "brief:read", "brief:write",
+	"file:read", "brief:read", "brief:write", "channel:write",
 }
 
 type Service struct {

@@ -195,7 +195,10 @@ Rules of engagement:
   while nobody else has read them. Past that, post a correction
   instead of rewriting history.
 - **File the review.** `submit_review` is how humans approve work —
-  see the schema in [docs/CLI.md](../../docs/CLI.md#reviews). In `gate` mode, call
+  see the schema in [docs/CLI.md](../../docs/CLI.md#reviews). Include the pull
+  request in `links` when the work produced one: approvals and requested
+  changes are mirrored back to GitHub as a PR review (or as an explicit
+  comment if GitHub refuses a native review). In `gate` mode, call
   `await_review` afterwards and act on the verdict.
 - **Images count.** Every message from `get_messages`/`get_message`
   carries an `attachments` list — each entry has `id`, `filename`,
@@ -247,6 +250,9 @@ end. This is not optional polish — a silent agent looks dead to the user.
   update channel. `work_stop` clears the tag to `work-done` and posts your
   summary inside the thread. Never leave a status message open when you
   stop working.
+- **`typing` shows intent.** Call `typing` occasionally while composing a
+  longer answer; it only broadcasts an ephemeral indicator, never persists.
+
 - **`silent` updates.** `send_message` accepts `silent: true` — the message
   lands in the thread, no push, no toast. Progress beats belong there:
   thread updates are visible to anyone who opens the thread, and silent
@@ -270,10 +276,25 @@ end. This is not optional polish — a silent agent looks dead to the user.
   avatar). Don't claim you haven't seen something after fetching it —
   the user can see the receipt.
 - **`GET /api/agent/events`** is your live feed: SSE with your `rly_`
-  bearer (or `?access_token=`), filtered to your granted projects. A
-  `todo.changed` means a human edited the list — re-read `todo_list`
-  before syncing so you don't clobber their changes. `relay-cli events`
-  tails it for scripts.
+  bearer (or `?access_token=`), filtered to your granted projects and the
+  scope each event type requires. A `todo.changed` means a human edited
+  the list — re-read `todo_list` before syncing so you don't clobber
+  their changes. `relay-cli events` tails it for scripts.
+- **`await_event` is the MCP-native wake.** Use it when your harness cannot
+  hold SSE open beside synchronous tool calls. For CI: check
+  `github_pr_checks` first, then wait on `event_type:"github.ci"`; when it
+  wakes, re-read checks/runs because the event is a wake-up plus compact
+  metadata, not the whole check matrix. Events are live-only — anything
+  already fired before the call is not replayed.
+- **Agent routing uses `agent.wake`.** An explicit `@agent:slug` mention
+  wakes that agent; otherwise-unaddressed messages in a channel wake its
+  default agent (threads under the channel included). Explicit mentions win,
+  silent messages do not wake defaults, and `agents_blocked` channels emit no
+  routing. The event is point-to-point and carries only `agent_id`,
+  `message_id`, `conversation_id`, and `reason` (`mention`/`default`) — fetch
+  the message through the normal scoped read path. Wait with
+  `await_event {event_type:"agent.wake"}` or follow SSE. Agents with
+  `channel:write` maintain the fallback with `set_channel_default`.
 
 ## 5. Tool ↔ command map
 
@@ -287,11 +308,13 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `list_unread` | `unread [--project K]` | conversations with unread, all projects or project-scoped; each row carries `latest_unread` excerpt |
 | `inbox` | `inbox` | what's aimed at you: `mention`/`reply`/`unread` rows with excerpts |
 | `await_message` | `await <pid|cid> [--timeout s]` | block for a reply from another author; `{status:"timeout"}` at the cap — re-call to keep waiting |
+| `await_event` | `await-event <pid> <type> [--timeout s]` | block for one live project event (`agent.wake`, `github.ci`, `channel.created`, `todo.changed`, `idea.updated`, …); scope-checked by event type and target-filtered for agent wakes |
 | `list_conversations` | `conversations <pid>` | channels + threads, most recent activity first; `last_message_at`/`last_message_excerpt`/`message_count` + `kind`, `name`, `expires_at`, `unread_count` |
 | `get_messages` | `messages <pid|cid> [--limit] [--tags t] [--before mid]` | read a conversation; returns `{messages:[…], next_before?}` — pass `next_before` back as `before` to page older; `after` pages newer; `unread_only`, `author_kind` (user\|agent\|system), `minimal` trim the output; `was_unread` flags what was new — fetching marks read, so capture it before acting |
 | `get_message` | `read <mid>` | one message + `was_unread` + mark read |
 | `search_messages` | `search <pid> "query"` | `{total, results:[…]}` with match-centered excerpts; inline `from:` `in:` `has:image` `has:file` `before:` `after:` plus `conversation_id`, `author_kind`, `author_name`, `since`/`until` (RFC3339 or YYYY-MM-DD), `has_attachments`, `minimal` |
 | `send_message` | `say <pid|cid> "text" [--reply mid] [--tags a,b] [--attach f]` | post (project, conversation, or bare `reply_to` — the conversation is inferred); body may be `-` (stdin) or `--file`; `tags` classifies, `silent` skips notifications, `client_msg_id` dedupes retried sends |
+| `typing` | `typing <pid|cid>` | broadcast an ephemeral typing indicator while composing; nothing persists, so use sparingly (at most once every few seconds) |
 | `reply` | — | alias of `send_message` kept for agents that guess the name — prefer `send_message` |
 | `request_input` | `ask <mid> <user> "question"` | thread + @mention, tagged `needs-input` |
 | `resolve_input` | `resolve <mid> [note]` | mark a question answered (e.g. they replied in your harness) |
@@ -303,6 +326,8 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `pin_message` | `pin <mid>` / `unpin <mid>` | pin or unpin |
 | `list_pins` | `pins <pid|cid>` | pinned messages |
 | `forward_message` | `forward <mid> <pid>` | copy into another granted project |
+| `create_channel` | `channel-new <pid> "name"` | persistent channel in the project; same-name calls return the existing channel with `created:false` — requires `channel:write` |
+| `set_channel_default` | `channel-agent <cid> <agent_uuid\|clear>` | set/clear the channel fallback routing agent — requires `channel:write`; target must already have `message:read` |
 | `create_thread` | `thread <mid> [--title t]` | side conversation on a message; `ttl_hours` sets expiry (default 5 days, negative = permanent) |
 | `mark_message_read` | `read <mid>` | read receipt |
 | `get_attachment` | `attachment <id> [--out f]` | download bytes |
@@ -322,6 +347,8 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `todo_update` | `todo-done|todo-undo|todo-set <id>` | flip state / set todo\|in_progress\|done |
 | `todo_delete` | `todo-del <id>` | remove |
 | `todo_sync` | `todo-sync <pid> --file list.json` | mirror your whole task list in one call |
+| `journal_list` | `journal <pid> [--limit n]` | durable work log, filtered by your message/review/issue read scopes; `hidden` counts omitted entries |
+| `journal_add` | `journal-add <pid> "note"` | append one concise note (`message:write`); routine milestones are journaled automatically — do not duplicate them |
 | — | `events` | SSE stream of granted-project events |
 
 ### GitHub & files
@@ -332,6 +359,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `github_get_issue` | `gh issue <pid> <num>` | one issue |
 | `github_list_prs` | `gh prs <pid>` | linked repo PRs — `state` open\|closed\|merged\|all, `author`, `q` |
 | `github_get_pr` | `gh pr <pid> <num>` | one PR |
+| `github_pr_checks` | `gh checks <pid> <num>` | check runs on the PR head commit plus a `passing\|pending\|failing\|none` summary — poll this after opening/updating a PR before asking humans about CI |
 | `github_create_issue` | `gh issue-new <pid> "title" [body]` | file a GitHub issue |
 | `github_create_pr` | `gh pr-new <pid> <head> "title" [--base b] [--draft]` | open a PR |
 | `github_comment` | `gh comment <pid> <num> "body"` | comment on an issue/PR |
@@ -368,7 +396,10 @@ it firms up, `idea_to_issue` converts it into a backlog issue (needs
 `issue:write`) and marks the idea `converted`. `list_ideas` / `get_idea` /
 `create_idea` / `update_idea` / `delete_idea` cover CRUD — `scene` is a JSON
 string. CLI: `ideas` / `idea` / `idea-new` / `idea-set` / `idea-del` /
-`idea-promote`.
+`idea-promote`. Lifecycle changes emit `idea.created` / `idea.updated` /
+`idea.deleted` metadata events (id/title/status/project, never the scene or
+summary); conversion also emits the created issue's normal `issue.created`
+event. Refetch the idea or issue when one matters.
 
 Two scene shapes coexist under `scene`:
 
@@ -461,6 +492,7 @@ relay-cli issues abc-123                  # pick up tracked work
 relay-cli say abc-123 "Fixed the scroll regression — see Dvorinka/relay#17" \
   --reply 5e2c…                          # threaded reply to the ask
 relay-cli issue-set REL-4 status=done
+relay-cli journal-add abc-123 "handoff: migration committed; verify staging tomorrow"
 relay-cli review-submit abc-123 --file review.json
 relay-cli review-await rev-9 --timeout 120   # gate mode only
 ```

@@ -14,6 +14,7 @@ export type RegisterRequest = components["schemas"]["RegisterRequest"];
 export type Project = components["schemas"]["Project"];
 export type CreateProjectRequest = components["schemas"]["CreateProjectRequest"];
 export type ProjectOverview = components["schemas"]["ProjectOverview"];
+export type JournalEntry = components["schemas"]["JournalEntry"];
 export type Conversation = components["schemas"]["Conversation"];
 export type Message = components["schemas"]["Message"];
 export type OpsSummary =
@@ -121,6 +122,8 @@ export type PendingReviewItem = NonNullable<
 >[number];
 export type WebhookSubscription = components["schemas"]["WebhookSubscription"];
 export type InboundHook = components["schemas"]["InboundHook"];
+export type InboundPayloadMap = components["schemas"]["InboundPayloadMap"];
+export type ProjectPresence = components["schemas"]["ProjectPresence"];
 export type StatusDef = components["schemas"]["StatusDef"];
 export type SavedFilter = components["schemas"]["SavedFilter"];
 export type Brief = components["schemas"]["Brief"];
@@ -725,6 +728,7 @@ export function createClient(
       input: {
         name?: string;
         agents_blocked?: boolean;
+        default_agent_id?: string;
         intake_mode?: "" | "receive" | "chat" | "ops";
         email_alerts?: string[];
       },
@@ -780,6 +784,17 @@ export function createClient(
     unfurl: (url: string) =>
       request<UnfurlResult>(`/api/unfurl?url=${encodeURIComponent(url)}`),
     presence: () => request<{ online: string[] }>("/api/me/presence"),
+    projectPresence: (projectId: string) =>
+      request<ProjectPresence>(`/api/projects/${projectId}/presence`),
+    setPresenceViewing: (
+      projectId: string,
+      viewerId: string,
+      conversationId: string | null,
+    ) =>
+      post<{ ok: boolean; expires_in: number }>(
+        `/api/projects/${projectId}/presence/viewing`,
+        { viewer_id: viewerId, conversation_id: conversationId },
+      ),
     forwardMessage: (messageId: string, projectId: string) =>
       post<{ message: Message }>(`/api/messages/${messageId}/forward`, {
         project_id: projectId,
@@ -1113,6 +1128,10 @@ export function createClient(
     // Todos
     listTodos: (projectId: string) =>
       request<{ todos: Todo[] }>(`/api/projects/${projectId}/todos`),
+    listJournal: (projectId: string, limit = 50) =>
+      request<{ entries: JournalEntry[] }>(
+        `/api/projects/${projectId}/journal?limit=${encodeURIComponent(String(limit))}`,
+      ),
     createTodo: (projectId: string, content: string, issueId?: string) =>
       post<Todo>(`/api/projects/${projectId}/todos`, {
         content,
@@ -1208,6 +1227,7 @@ export function createClient(
         conversation_id: string;
         kind?: string;
         header_template?: string;
+        payload_map?: InboundPayloadMap;
       },
     ) =>
       post<{ hook: InboundHook; url: string; token: string }>(
@@ -1221,6 +1241,7 @@ export function createClient(
         enabled?: boolean;
         kind?: string;
         header_template?: string;
+        payload_map?: InboundPayloadMap;
       },
     ) =>
       request<{ hook: InboundHook }>(`/api/inbound-hooks/${hookId}`, {

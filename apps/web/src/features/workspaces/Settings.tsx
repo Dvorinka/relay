@@ -64,7 +64,9 @@ import {
   desktopQuit,
   desktopSetAutostart,
   desktopSetBackground,
+  desktopSetWindowMode,
   desktopServerUrl,
+  desktopWindowMode,
   isDesktop,
   isMobileShell,
 } from "../../lib/desktop";
@@ -318,6 +320,7 @@ function NewWorkspaceForm(props: { onCreated: () => void }) {
 function DesktopSection() {
   const [state, { refetch }] = createResource(desktopAutostart);
   const [bg, { refetch: refetchBg }] = createResource(desktopBackground);
+  const [win, { refetch: refetchWin }] = createResource(desktopWindowMode);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -341,7 +344,11 @@ function DesktopSection() {
   return (
     <div class="flex flex-col gap-3">
       <Show
-        when={state.state === "ready" && bg.state === "ready"}
+        when={
+          state.state === "ready" &&
+          bg.state === "ready" &&
+          win.state === "ready"
+        }
         fallback={<Spinner class="h-3.5 w-3.5" />}
       >
         <div>
@@ -386,6 +393,53 @@ function DesktopSection() {
             tray icon (in the hidden-icons overflow) or by relaunching the app.
           </p>
         </div>
+        <Show when={win()}>
+          <div>
+            <label class={labelCls}>
+              <input
+                type="checkbox"
+                checked={win()!.fullscreen}
+                disabled={busy()}
+                onChange={(e) =>
+                  void run(
+                    () => desktopSetWindowMode({
+                      fullscreen: e.currentTarget.checked,
+                    }),
+                    refetchWin,
+                  )
+                }
+                class={checkCls}
+              />
+              Fullscreen / kiosk mode
+            </label>
+            <p class="mt-0.5 text-[11.5px] text-faint">
+              Uses the full screen and restores on launch. Pair it with always-on-top
+              for a kiosk-style display.
+            </p>
+          </div>
+          <div>
+            <label class={labelCls}>
+              <input
+                type="checkbox"
+                checked={win()!.always_on_top}
+                disabled={busy()}
+                onChange={(e) =>
+                  void run(
+                    () => desktopSetWindowMode({
+                      alwaysOnTop: e.currentTarget.checked,
+                    }),
+                    refetchWin,
+                  )
+                }
+                class={checkCls}
+              />
+              Always on top
+            </label>
+            <p class="mt-0.5 text-[11.5px] text-faint">
+              Keeps Relay above other windows and restores on launch.
+            </p>
+          </div>
+        </Show>
         <Show when={bg()!.enabled}>
           <div>
             <button

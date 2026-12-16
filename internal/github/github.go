@@ -27,6 +27,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
@@ -54,6 +55,10 @@ type Service struct {
 	// dispatchMu serializes webhook processing: GitHub delivers resource events
 	// in order, and concurrent handlers would race read-modify-write.
 	dispatchMu sync.Mutex
+	// reconcileMu only prevents overlapping sweeps. It must not serialize
+	// against dispatchMu: reconcile waits on GitHub's network, while live
+	// webhooks are fresher and must not queue behind that network time.
+	reconcileMu sync.Mutex
 
 	// pendingInstalls records which workspace last asked for the install
 	// URL — the only hint available when an installation.created webhook
@@ -233,7 +238,7 @@ func (s *Service) handleCallback(c *gin.Context) {
 		return
 	}
 	req, _ := http.NewRequestWithContext(c.Request.Context(), "POST",
-		apiBase+"/app-manifests/"+code+"/conversions", nil)
+		apiBaseURL()+"/app-manifests/"+code+"/conversions", nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -300,6 +305,18 @@ func (s *Service) githubClient(ctx context.Context) (*Client, error) {
 		s.mu.Unlock()
 		return c, nil
 	}
+	app, err := s.q.GetGitHubApp(ctx)
+	if err == nil {
+		key, err := open(app.PrivateKeyEnc, s.cfg.AuthSecret)
+		if err != nil {
+			return nil, err
+		}
+		c := NewClient(app.AppID, key)
+		s.mu.Lock()
+		s.client = c
+		s.mu.Unlock()
+		return c, nil
+	}
 	// Local-gh fallback: self-hosted/dev installs without an app use the
 	// operator's `gh auth token` as a PAT — same REST surface, zero setup.
 	if tok, err := ghCLIToken(ctx); err == nil && tok != "" {
@@ -310,25 +327,30 @@ func (s *Service) githubClient(ctx context.Context) (*Client, error) {
 		s.log.Info("github auth via local gh CLI")
 		return c, nil
 	}
-	app, err := s.q.GetGitHubApp(ctx)
-	if err != nil {
-		return nil, errors.New("github app not registered")
-	}
-	key, err := open(app.PrivateKeyEnc, s.cfg.AuthSecret)
-	if err != nil {
-		return nil, err
-	}
-	c := NewClient(app.AppID, key)
-	s.mu.Lock()
-	s.client = c
-	s.mu.Unlock()
-	return c, nil
+	return nil, errors.New("github app not registered")
 }
 
 func (s *Service) resetClient() {
 	s.mu.Lock()
 	s.client = nil
 	s.mu.Unlock()
+}
+
+// clientFor returns the source-control client responsible for a linked
+// repository, selected by the repo's provider column. GitHub is the reference
+// implementation; GitLab and Bitbucket are wired through PAT-backed clients.
+func (s *Service) ClientFor(ctx context.Context, repo db.Repository) (Provider, error) {
+	switch repo.Provider {
+	case "github", "":
+		// Empty provider means a pre-0061 link — treat as GitHub.
+		return s.Client(ctx)
+	case "gitlab":
+		return NewGitLabClient(s.cfg.GitLabToken, s.cfg.GitLabBaseURL), nil
+	case "bitbucket":
+		return NewBitbucketClient(s.cfg.BitbucketToken, s.cfg.BitbucketBaseURL), nil
+	default:
+		return nil, fmt.Errorf("provider %q not implemented", repo.Provider)
+	}
 }
 
 // ghCLIToken shells out to the GitHub CLI for a token. Returns "" when gh is
@@ -540,7 +562,8 @@ func repoJSON(r db.Repository) gin.H {
 	return gin.H{
 		"id": r.ID, "owner": r.Owner, "name": r.Name,
 		"full_name": r.Owner + "/" + r.Name, "default_branch": r.DefaultBranch,
-		"installation_id": r.InstallationID, "url": "https://github.com/" + r.Owner + "/" + r.Name,
+		"installation_id": r.InstallationID, "provider": r.Provider,
+		"url": "https://github.com/" + r.Owner + "/" + r.Name,
 	}
 }
 
@@ -551,12 +574,17 @@ func (s *Service) handleLinkRepo(c *gin.Context) {
 		Owner          string `json:"owner" binding:"required"`
 		Name           string `json:"name" binding:"required"`
 		DefaultBranch  string `json:"default_branch"`
+		Provider       string `json:"provider"`
 	}
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
 	if req.DefaultBranch == "" {
 		req.DefaultBranch = "main"
+	}
+	provider := req.Provider
+	if provider == "" {
+		provider = "github" // pre-0061 links and new links default to GitHub
 	}
 	if req.InstallationID == 0 {
 		// Personal-token modes (GITHUB_TOKEN or local `gh`) have no real
@@ -588,7 +616,7 @@ func (s *Service) handleLinkRepo(c *gin.Context) {
 	row, err := s.q.UpsertRepoLink(c.Request.Context(), db.UpsertRepoLinkParams{
 		ProjectID: p.ID, InstallationID: req.InstallationID,
 		Owner: req.Owner, Name: req.Name, DefaultBranch: req.DefaultBranch,
-		LinkedBy: uid,
+		Provider: provider, LinkedBy: uid,
 	})
 	if err != nil {
 		s.log.Error("link repo", zap.Error(err))
@@ -632,7 +660,6 @@ func (s *Service) handleDevelopment(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cli, cliErr := s.githubClient(c.Request.Context())
 	type repoPanel struct {
 		Repo    gin.H   `json:"repo"`
 		Issues  []gin.H `json:"issues"`
@@ -643,8 +670,9 @@ func (s *Service) handleDevelopment(c *gin.Context) {
 	panels := make([]repoPanel, 0, len(repos))
 	for _, r := range repos {
 		panel := repoPanel{Repo: repoJSON(r), Issues: []gin.H{}, PRs: []gin.H{}, Commits: []gin.H{}}
+		cli, cliErr := s.ClientFor(c.Request.Context(), r)
 		if cliErr != nil {
-			panel.Error = "github app not registered"
+			panel.Error = cliErr.Error()
 			panels = append(panels, panel)
 			continue
 		}
@@ -724,9 +752,9 @@ func (s *Service) handlePullDetail(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -879,9 +907,9 @@ func (s *Service) handlePullMerge(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "method must be merge, squash, or rebase")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -939,9 +967,9 @@ func (s *Service) handlePullState(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number and state (open|closed) are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -991,9 +1019,9 @@ func (s *Service) handlePullReview(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "event must be APPROVE, REQUEST_CHANGES, or COMMENT")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1014,9 +1042,9 @@ func (s *Service) handleActions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1054,9 +1082,9 @@ func (s *Service) handleActionRerun(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "run_id is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1084,9 +1112,9 @@ func (s *Service) handleCreateGitHubIssue(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "title is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1131,9 +1159,9 @@ func (s *Service) handleCreatePull(c *gin.Context) {
 	if req.Base == "" {
 		req.Base = repo.DefaultBranch
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1168,9 +1196,9 @@ func (s *Service) handleIssueDetail(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1237,9 +1265,9 @@ func (s *Service) handleIssueState(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number and state open|closed are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1261,9 +1289,9 @@ func (s *Service) handleRepoLabels(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1307,9 +1335,9 @@ func (s *Service) handleCreateLabel(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "color must be a 6-char hex")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1333,9 +1361,9 @@ func (s *Service) handleRepoAssignees(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1374,9 +1402,9 @@ func (s *Service) handleIssueUpdate(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number plus at least one field to update are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1425,9 +1453,9 @@ func (s *Service) handleIssueComment(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "number and body are required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1465,11 +1493,6 @@ func (s *Service) handleWorkspacePulls(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
-	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
-		return
-	}
 	type result struct {
 		idx   int
 		pulls []gin.H
@@ -1487,6 +1510,23 @@ func (s *Service) handleWorkspacePulls(c *gin.Context) {
 			defer wg.Done()
 			for i := range jobs {
 				r := repos[i]
+				repo := db.Repository{
+					ID:             r.ID,
+					ProjectID:      r.ProjectID,
+					InstallationID: r.InstallationID,
+					Owner:          r.Owner,
+					Name:           r.Name,
+					DefaultBranch:  r.DefaultBranch,
+					LinkedBy:       r.LinkedBy,
+					CreatedAt:      r.CreatedAt,
+					Provider:       r.Provider,
+				}
+				cli, err := s.ClientFor(c.Request.Context(), repo)
+				if err != nil {
+					s.log.Warn("workspace pulls", zap.String("repo", r.Owner+"/"+r.Name), zap.Error(err))
+					results <- result{i, nil}
+					continue
+				}
 				ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 				prs, err := cli.ListPRsWithState(ctx, r.InstallationID, r.Owner, r.Name, state)
 				// Comment counts ride the issues endpoint — best-effort, a
@@ -1586,11 +1626,6 @@ func (s *Service) handleWorkspaceIssues(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
-	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
-		return
-	}
 	type result struct {
 		idx    int
 		issues []gin.H
@@ -1608,6 +1643,23 @@ func (s *Service) handleWorkspaceIssues(c *gin.Context) {
 			defer wg.Done()
 			for i := range jobs {
 				r := repos[i]
+				repo := db.Repository{
+					ID:             r.ID,
+					ProjectID:      r.ProjectID,
+					InstallationID: r.InstallationID,
+					Owner:          r.Owner,
+					Name:           r.Name,
+					DefaultBranch:  r.DefaultBranch,
+					LinkedBy:       r.LinkedBy,
+					CreatedAt:      r.CreatedAt,
+					Provider:       r.Provider,
+				}
+				cli, err := s.ClientFor(c.Request.Context(), repo)
+				if err != nil {
+					s.log.Warn("workspace issues", zap.String("repo", r.Owner+"/"+r.Name), zap.Error(err))
+					results <- result{i, nil}
+					continue
+				}
 				ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 				list, err := cli.ListIssuesWithState(ctx, r.InstallationID, r.Owner, r.Name, state)
 				if err != nil {
@@ -1694,9 +1746,9 @@ func (s *Service) handleCommits(c *gin.Context) {
 	}
 	branch := c.DefaultQuery("branch", repo.DefaultBranch)
 	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "50"))
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1731,9 +1783,9 @@ func (s *Service) handleCommitDetail(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "sha is required")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -1779,9 +1831,9 @@ func (s *Service) handleBranches(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
+	cli, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub is not connected")
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "source-control provider not connected")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -1863,27 +1915,29 @@ type webhookPayload struct {
 		} `json:"owner"`
 	} `json:"repository"`
 	Issue *struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		State   string `json:"state"`
-		NodeID  string `json:"node_id"`
-		HTMLURL string `json:"html_url"`
-		User    struct {
+		Number    int       `json:"number"`
+		Title     string    `json:"title"`
+		Body      string    `json:"body"`
+		State     string    `json:"state"`
+		NodeID    string    `json:"node_id"`
+		HTMLURL   string    `json:"html_url"`
+		UpdatedAt time.Time `json:"updated_at"`
+		User      struct {
 			Login     string `json:"login"`
 			AvatarURL string `json:"avatar_url"`
 		} `json:"user"`
 	} `json:"issue"`
 	PullRequest *struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		State   string `json:"state"`
-		Merged  bool   `json:"merged"`
-		Draft   bool   `json:"draft"`
-		NodeID  string `json:"node_id"`
-		HTMLURL string `json:"html_url"`
-		User    struct {
+		Number    int       `json:"number"`
+		Title     string    `json:"title"`
+		Body      string    `json:"body"`
+		State     string    `json:"state"`
+		Merged    bool      `json:"merged"`
+		Draft     bool      `json:"draft"`
+		NodeID    string    `json:"node_id"`
+		HTMLURL   string    `json:"html_url"`
+		UpdatedAt time.Time `json:"updated_at"`
+		User      struct {
 			Login     string `json:"login"`
 			AvatarURL string `json:"avatar_url"`
 		} `json:"user"`
@@ -1930,13 +1984,19 @@ func (s *Service) onCIEvent(ctx context.Context, event string, body []byte, p we
 	var detail struct {
 		WorkflowRun *struct {
 			ID         int64  `json:"id"`
+			Name       string `json:"name"`
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
+			HeadSHA    string `json:"head_sha"`
+			HTMLURL    string `json:"html_url"`
 		} `json:"workflow_run"`
 		CheckRun *struct {
 			ID         int64  `json:"id"`
+			Name       string `json:"name"`
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
+			HeadSHA    string `json:"head_sha"`
+			HTMLURL    string `json:"html_url"`
 		} `json:"check_run"`
 		DeploymentStatus *struct {
 			State       string `json:"state"`
@@ -1952,12 +2012,20 @@ func (s *Service) onCIEvent(ctx context.Context, event string, body []byte, p we
 		"kind": event,
 	}
 	if detail.WorkflowRun != nil {
+		data["run_id"] = detail.WorkflowRun.ID
+		data["name"] = detail.WorkflowRun.Name
 		data["status"] = detail.WorkflowRun.Status
 		data["conclusion"] = detail.WorkflowRun.Conclusion
+		data["head_sha"] = detail.WorkflowRun.HeadSHA
+		data["url"] = detail.WorkflowRun.HTMLURL
 	}
 	if detail.CheckRun != nil {
+		data["check_run_id"] = detail.CheckRun.ID
+		data["name"] = detail.CheckRun.Name
 		data["status"] = detail.CheckRun.Status
 		data["conclusion"] = detail.CheckRun.Conclusion
+		data["head_sha"] = detail.CheckRun.HeadSHA
+		data["url"] = detail.CheckRun.HTMLURL
 	}
 	if detail.DeploymentStatus != nil {
 		data["status"] = detail.DeploymentStatus.State
@@ -2035,17 +2103,18 @@ func (s *Service) onIssue(ctx context.Context, p webhookPayload) {
 		nodeID: p.Issue.NodeID,
 		status: issueStatus(p.Issue.State),
 		author: p.Issue.User.Login, avatarURL: p.Issue.User.AvatarURL,
+		updatedAt: p.Issue.UpdatedAt,
 	}
-	_, created, _, err := s.upsertGitHub(ctx, repo, item)
+	id, created, _, err := s.upsertGitHub(ctx, repo, item)
 	if err != nil {
 		s.log.Warn("mirror issue", zap.Error(err))
 		return
 	}
 	if created {
-		s.ghActivity(ctx, item.issueID, "github_mirrored",
+		s.ghActivity(ctx, id, "github_mirrored",
 			fmt.Sprintf(`{"repo":"%s","number":%d,"state":%q}`, repo.Owner+"/"+repo.Name, p.Issue.Number, p.Issue.State))
 	}
-	s.publishIssue(repo.ProjectID, item.issueID, created)
+	s.publishIssue(repo.ProjectID, id, created)
 }
 
 // publishIssue tells live lists about external GitHub activity (webhook
@@ -2073,10 +2142,10 @@ type importItem struct {
 	state     string // raw GitHub state: open|closed|merged
 	url       string
 	nodeID    string
-	status    string      // mapped Relay status
-	author    string      // GitHub login of whoever filed it
-	avatarURL string      // their avatar — hotlinked, never stored
-	issueID   pgtype.UUID // filled by upsertGitHub
+	status    string    // mapped Relay status
+	author    string    // GitHub login of whoever filed it
+	avatarURL string    // their avatar — hotlinked, never stored
+	updatedAt time.Time // GitHub source timestamp used for stale-write protection
 }
 
 // issueStatus maps a GitHub issue state onto a Relay status.
@@ -2102,6 +2171,10 @@ func prStatus(state string, merged, draft bool) string {
 	}
 }
 
+func pgTime(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t, Valid: !t.IsZero()}
+}
+
 // upsertGitHub creates or refreshes the Relay issue mirroring one GitHub
 // object. Returns the issue id, whether the row was created, and whether
 // any mirrored field moved — reconcile leans on `changed` to broadcast
@@ -2115,7 +2188,7 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 		if err != nil {
 			return pgtype.UUID{}, false, false, err
 		}
-		row, err := s.q.CreateGitHubIssue(ctx, db.CreateGitHubIssueParams{
+		row, createErr := s.q.CreateGitHubIssue(ctx, db.CreateGitHubIssueParams{
 			ProjectID: repo.ProjectID, Number: n,
 			Title: in.title, Description: truncate(in.body, 40000),
 			Status: in.status,
@@ -2126,14 +2199,25 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 			GhUrl:       pgtype.Text{String: in.url, Valid: in.url != ""},
 			GhAuthor:    pgtype.Text{String: in.author, Valid: in.author != ""},
 			GhAvatarUrl: pgtype.Text{String: in.avatarURL, Valid: in.avatarURL != ""},
+			GhUpdatedAt: pgTime(in.updatedAt),
+		})
+		if createErr == nil {
+			return row.ID, true, true, nil
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(createErr, &pgErr) || pgErr.Code != "23505" {
+			return pgtype.UUID{}, false, false, createErr
+		}
+		// A webhook and a reconcile sweep can now race the first mirror of the
+		// same object. The loser must merge into the winner's row, not drop the
+		// event on the floor.
+		existing, err = s.q.FindIssueByGitHub(ctx, db.FindIssueByGitHubParams{
+			RepoID: repo.ID, Number: pgtype.Int4{Int32: int32(in.number), Valid: true},
 		})
 		if err != nil {
 			return pgtype.UUID{}, false, false, err
 		}
-		in.issueID = row.ID
-		return row.ID, true, true, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return pgtype.UUID{}, false, false, err
 	}
 	desc := truncate(in.body, 40000)
@@ -2145,11 +2229,17 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 		existing.Description == desc &&
 		existing.GithubState.String == in.state && existing.GithubUrl.String == in.url &&
 		!authorMoved && !avatarMoved {
+		// Even when no mirrored field moved, the source object may have advanced
+		// (comments, labels, metadata Relay does not mirror). Advance only the
+		// source version so a later older snapshot is still rejected.
+		if !in.updatedAt.IsZero() {
+			if err := s.q.TouchGitHubIssueSource(ctx, db.TouchGitHubIssueSourceParams{
+				ID: existing.ID, GhUpdatedAt: pgTime(in.updatedAt),
+			}); err != nil {
+				return existing.ID, false, false, err
+			}
+		}
 		return existing.ID, false, false, nil
-	}
-	if existing.Status != in.status {
-		s.ghActivity(ctx, existing.ID, "github_state",
-			fmt.Sprintf(`{"number":%d,"state":%q}`, in.number, in.state))
 	}
 	row, err := s.q.UpdateGitHubIssue(ctx, db.UpdateGitHubIssueParams{
 		ID:          existing.ID,
@@ -2160,7 +2250,16 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 		GhUrl:       pgtype.Text{String: in.url, Valid: in.url != ""},
 		GhAuthor:    pgtype.Text{String: in.author, Valid: in.author != ""},
 		GhAvatarUrl: pgtype.Text{String: in.avatarURL, Valid: in.avatarURL != ""},
+		GhUpdatedAt: pgTime(in.updatedAt),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The SQL compare-and-update lost to a newer mirrored timestamp.
+		return existing.ID, false, false, nil
+	}
+	if err == nil && existing.Status != in.status {
+		s.ghActivity(ctx, existing.ID, "github_state",
+			fmt.Sprintf(`{"number":%d,"state":%q}`, in.number, in.state))
+	}
 	return row.ID, false, true, err
 }
 
@@ -2173,6 +2272,7 @@ func (s *Service) MirrorIssue(ctx context.Context, repo db.Repository, i GHIssue
 		state: i.State, url: i.HTMLURL, nodeID: i.NodeID,
 		status: issueStatus(i.State),
 		author: i.User.Login, avatarURL: i.User.AvatarURL,
+		updatedAt: i.UpdatedAt,
 	})
 	return id, err
 }
@@ -2184,6 +2284,7 @@ func (s *Service) MirrorPR(ctx context.Context, repo db.Repository, p PR) (pgtyp
 		state: p.State, url: p.HTMLURL, nodeID: p.NodeID,
 		status: prStatus(p.State, p.Merged, p.Draft),
 		author: p.User.Login, avatarURL: p.User.AvatarURL,
+		updatedAt: p.UpdatedAt,
 	})
 	return id, err
 }
@@ -2224,18 +2325,19 @@ func (s *Service) onPullRequest(ctx context.Context, p webhookPayload) {
 		nodeID: pr.NodeID,
 		status: prStatus(pr.State, pr.Merged, pr.Draft),
 		author: pr.User.Login, avatarURL: pr.User.AvatarURL,
+		updatedAt: pr.UpdatedAt,
 	}
-	_, created, _, err := s.upsertGitHub(ctx, repo, item)
+	id, created, _, err := s.upsertGitHub(ctx, repo, item)
 	if err != nil {
 		s.log.Warn("mirror pr", zap.Error(err))
 		return
 	}
 	if created {
-		s.ghActivity(ctx, item.issueID, "github_mirrored",
+		s.ghActivity(ctx, id, "github_mirrored",
 			fmt.Sprintf(`{"repo":"%s","number":%d,"state":%q,"kind":"pr","author":%q}`,
 				repo.Owner+"/"+repo.Name, pr.Number, state, pr.User.Login))
 	}
-	s.publishIssue(repo.ProjectID, item.issueID, created)
+	s.publishIssue(repo.ProjectID, id, created)
 }
 
 // --- bulk import ---
@@ -2299,7 +2401,7 @@ func (s *Service) handleImport(c *gin.Context) {
 
 // importRepo pulls issues and PRs for one linked repo. Errors are recorded
 // per repo so one bad repo does not sink the whole import.
-func (s *Service) importRepo(ctx context.Context, cli *Client, repo db.Repository) gin.H {
+func (s *Service) importRepo(ctx context.Context, cli Provider, repo db.Repository) gin.H {
 	res := gin.H{"issues": gin.H{"created": 0, "updated": 0},
 		"prs": gin.H{"created": 0, "updated": 0}}
 
@@ -2324,6 +2426,7 @@ func (s *Service) importRepo(ctx context.Context, cli *Client, repo db.Repositor
 			state: gi.State, url: gi.HTMLURL, nodeID: gi.NodeID,
 			status: issueStatus(gi.State),
 			author: gi.User.Login, avatarURL: gi.User.AvatarURL,
+			updatedAt: gi.UpdatedAt,
 		}
 		id, created, _, err := s.upsertGitHub(ctx, repo, item)
 		if err != nil {
@@ -2343,6 +2446,7 @@ func (s *Service) importRepo(ctx context.Context, cli *Client, repo db.Repositor
 			state: state, url: pr.HTMLURL, nodeID: pr.NodeID,
 			status: prStatus(pr.State, pr.MergedAt != nil, pr.Draft),
 			author: pr.User.Login, avatarURL: pr.User.AvatarURL,
+			updatedAt: pr.UpdatedAt,
 		}
 		_, created, _, err := s.upsertGitHub(ctx, repo, item)
 		if err != nil {
@@ -2398,12 +2502,13 @@ func (s *Service) StartReconcile(ctx context.Context) {
 }
 
 // ReconcileAll refreshes every mirrored issue/PR from live repo state.
-// Serialized against webhook dispatch — both paths read-modify-write the
-// same rows, so an unsynchronized sweep could interleave a stale write
-// over a fresh one.
+// It runs apart from webhook dispatch: network latency must never starve
+// fresher live events. Mirror writes carry GitHub's own updated_at and the
+// SQL update is compare-and-set, so an older sweep snapshot cannot overwrite
+// a newer webhook even when both race the same row.
 func (s *Service) ReconcileAll(ctx context.Context) {
-	s.dispatchMu.Lock()
-	defer s.dispatchMu.Unlock()
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
 	cli, err := s.githubClient(ctx)
 	if err != nil {
 		return // GitHub not configured — nothing to reconcile against
@@ -2435,6 +2540,7 @@ func (s *Service) reconcileRepo(ctx context.Context, cli *Client, repo db.Reposi
 			state: gi.State, url: gi.HTMLURL, nodeID: gi.NodeID,
 			status: issueStatus(gi.State),
 			author: gi.User.Login, avatarURL: gi.User.AvatarURL,
+			updatedAt: gi.UpdatedAt,
 		})
 	}
 	prs, err := cli.ListPRsRecently(ctx, repo.InstallationID, repo.Owner, repo.Name)
@@ -2451,6 +2557,7 @@ func (s *Service) reconcileRepo(ctx context.Context, cli *Client, repo db.Reposi
 			state: state, url: pr.HTMLURL, nodeID: pr.NodeID,
 			status: prStatus(pr.State, pr.MergedAt != nil, pr.Draft),
 			author: pr.User.Login, avatarURL: pr.User.AvatarURL,
+			updatedAt: pr.UpdatedAt,
 		})
 	}
 }
@@ -2640,9 +2747,9 @@ func (s *Service) handleRepoTree(c *gin.Context) {
 	if !ok {
 		return
 	}
-	client, err := s.Client(c.Request.Context())
+	client, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusServiceUnavailable, "github_unavailable", "github app not configured")
+		httpx.Error(c, http.StatusServiceUnavailable, "provider_unavailable", "source-control provider not configured")
 		return
 	}
 	tree, truncated, err := client.RepoTree(c.Request.Context(),

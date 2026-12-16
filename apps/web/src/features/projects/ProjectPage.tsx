@@ -2,6 +2,7 @@ import {
   ApiClientError,
   type AgentReview,
   type Issue,
+  type JournalEntry,
   type Project,
   type SearchResults,
   type Todo,
@@ -24,6 +25,7 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   CommitIcon,
   DownloadIcon,
   ExternalLinkIcon,
@@ -56,7 +58,14 @@ import { subscribe } from "../../lib/events";
 import { initials } from "../../lib/text";
 import { timeAgo } from "../../lib/time";
 import { useProjects } from "../../stores/projects";
-import { isOnline } from "../../stores/presence";
+import {
+  clearPresenceTarget,
+  isOnline,
+  presenceLoaded,
+  refreshProjectPresence,
+  setPresenceTarget,
+  viewingForUser,
+} from "../../stores/presence";
 import { useSession } from "../../stores/session";
 import { RepoPicker } from "../../components/RepoPicker";
 import { Conversation } from "../conversations/Conversation";
@@ -505,6 +514,33 @@ function MiniReview(props: { review: AgentReview; onOpen: () => void }) {
   );
 }
 
+const JOURNAL_KINDS: Record<string, { label: string; dot: string }> = {
+  note: { label: "note", dot: "bg-slate-400" },
+  work_started: { label: "started", dot: "bg-blue-500" },
+  work_finished: { label: "finished", dot: "bg-emerald-500" },
+  review_submitted: { label: "review", dot: "bg-violet-500" },
+  review_resolved: { label: "verdict", dot: "bg-amber-500" },
+  todo_done: { label: "todo", dot: "bg-emerald-500" },
+};
+
+function JournalCard(props: { entry: JournalEntry }) {
+  const meta = () =>
+    JOURNAL_KINDS[props.entry.kind] ?? { label: props.entry.kind, dot: "bg-slate-400" };
+  return (
+    <div class="rounded-lg border border-border bg-surface px-3 py-2">
+      <div class="flex items-center gap-2 text-[11px] text-muted">
+        <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dot}`} />
+        <span class="font-medium uppercase tracking-wide text-[10px]">{meta().label}</span>
+        <span class="truncate">{props.entry.actor.name}</span>
+        <span class="ml-auto shrink-0">{timeAgo(props.entry.created_at)}</span>
+      </div>
+      <p class="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-snug">
+        {props.entry.body}
+      </p>
+    </div>
+  );
+}
+
 // Discord-style rail search: field pinned above the issues list, results
 // scoped to this project swap in while typing; Esc/✕ returns to context.
 // Qualifier autocomplete — Discord-style: typing "from:" offers members,
@@ -805,6 +841,7 @@ function SearchResultsView(props: {
 
 function ContextRail(props: {
   project: Project;
+  mainConversationId: string | undefined;
   onOpenView: (v: View) => void;
 }) {
   const session = useSession();
@@ -821,6 +858,10 @@ function ContextRail(props: {
     () => props.project.id,
     async (id) => (await api.listTodos(id)).todos,
   );
+  const [journal, { refetch: refetchJournal }] = createResource(
+    () => props.project.id,
+    async (id) => (await api.listJournal(id, 12)).entries,
+  );
   const [repos] = createResource(
     () => props.project.id,
     async (id) => (await api.listProjectRepos(id)).repos,
@@ -829,6 +870,13 @@ function ContextRail(props: {
     () => props.project.workspace_id,
     async (id) => (await api.listWorkspaceMembers(id)).members,
   );
+  const [channels] = createResource(
+    () => props.project.id,
+    async (id) => (await api.listChannels(id)).channels,
+  );
+  createEffect(() => {
+    void refreshProjectPresence(props.project.id);
+  });
 
   const [agents, { refetch: refetchAgents }] = createResource(
     () => props.project.id,
@@ -839,6 +887,7 @@ function ContextRail(props: {
     if (e.type === "stream.resync") {
       refetchIssues();
       refetchTodos();
+      refetchJournal();
       refetchReviews();
       refetchAgents();
       refetchMembers();
@@ -848,6 +897,7 @@ function ContextRail(props: {
     if (e.project_id !== props.project.id) return;
     if (e.type.startsWith("issue.")) refetchIssues();
     if (e.type.startsWith("todo.")) refetchTodos();
+    if (e.type === "journal.changed") refetchJournal();
     if (e.type.startsWith("review.")) refetchReviews();
     if (e.type === "agent.changed") {
       refetchAgents();
@@ -881,6 +931,22 @@ function ContextRail(props: {
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, 3),
   );
+
+  const offline = (userId: string | undefined) =>
+    !net.isLocal() && presenceLoaded() && !isOnline(userId);
+  const conversationLabel = (id: string) => {
+    if (props.mainConversationId === id) return "project chat";
+    const ch = (channels.latest ?? []).find((c) => c.id === id);
+    return ch?.name ? `#${ch.name}` : "a conversation";
+  };
+  const viewingLabel = (userId: string) => {
+    const labels = [
+      ...new Set(viewingForUser(props.project.id, userId).map(conversationLabel)),
+    ];
+    if (labels.length === 0) return "";
+    if (labels.length === 1) return `viewing ${labels[0]}`;
+    return `viewing ${labels[0]} +${labels.length - 1}`;
+  };
 
   // Rail width + collapse persist across sessions. Collapsed keeps a thin
   // icon strip with per-section counts instead of hiding outright.
@@ -923,6 +989,7 @@ function ContextRail(props: {
         { icon: CommitIcon, count: null, act: () => props.onOpenView("commits"), tip: "Recent commits" },
         { icon: UsersIcon, count: members.latest?.length ?? 0, act: toggleCollapsed, tip: "Members" },
         { icon: BotIcon, count: agents.latest?.length ?? 0, act: toggleCollapsed, tip: "Agents" },
+        { icon: ClockIcon, count: null, act: toggleCollapsed, tip: "Work journal" },
         { icon: CheckIcon, count: (todos.latest ?? []).filter((t) => !t.done).length, act: toggleCollapsed, tip: "Open todos" },
       ] as const,
   );
@@ -1121,6 +1188,23 @@ function ContextRail(props: {
         </button>
       </RailSection>
 
+      <Show when={!net.isLocal()}>
+        <RailSection id="journal" label="Work journal">
+          <div class="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
+            <For
+              each={(journal.latest ?? []).slice(0, 12)}
+              fallback={
+                <p class="text-[12px] text-muted">
+                  Agent milestones and handoff notes will appear here.
+                </p>
+              }
+            >
+              {(entry) => <JournalCard entry={entry} />}
+            </For>
+          </div>
+        </RailSection>
+      </Show>
+
       <Show when={commits().length > 0 || (repos.latest?.length ?? 0) > 0}>
         <RailSection id="commits" label="Commits">
           <ul class="divide-y divide-border rounded-lg border border-border bg-surface">
@@ -1178,7 +1262,9 @@ function ContextRail(props: {
               <button
                 type="button"
                 onClick={() => openProfile(m.user.id, "user")}
-                class="flex items-center gap-2.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-hover"
+                class={`flex items-center gap-2.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-hover ${
+                  offline(m.user.id) ? "opacity-55" : ""
+                }`}
               >
                 <span class="relative shrink-0">
                   <Avatar.Root class="flex h-6 w-6 items-center justify-center rounded-full bg-surface">
@@ -1195,10 +1281,19 @@ function ContextRail(props: {
                     <span class="absolute -bottom-px -right-px h-2 w-2 rounded-full border border-surface bg-emerald-500" />
                   </Show>
                 </span>
-                <span class="min-w-0 flex-1 truncate text-[12.5px]">
-                  {m.user.name}
-                  <Show when={m.user.id === session.user()?.id}>
-                    <span class="text-muted"> (you)</span>
+                <span class="min-w-0 flex-1 text-[12.5px]">
+                  <span class="block truncate">
+                    {m.user.name}
+                    <Show when={m.user.id === session.user()?.id}>
+                      <span class="text-muted"> (you)</span>
+                    </Show>
+                  </span>
+                  <Show when={viewingLabel(m.user.id)}>
+                    {(label) => (
+                      <span class="block truncate text-[10.5px] leading-tight text-accent">
+                        {label()}
+                      </span>
+                    )}
                   </Show>
                 </span>
                 <Show when={m.role !== "member"}>
@@ -1718,11 +1813,43 @@ export default function ProjectPage() {
   );
 
   const [channelCopied, setChannelCopied] = createSignal(false);
+  const [projectConv] = createResource(
+    () => params.projectId,
+    (id) => api.projectConversation(id),
+  );
+
+  // The main chat is a viewed channel for presence purposes just like a
+  // named channel. Keep the target reactive; because the viewer key is per
+  // tab, asserting a new project conversation replaces the old one server-side.
+  let viewingTarget: { projectId: string; conversationId: string } | undefined;
+  createEffect(() => {
+    const convId = projectConv()?.id;
+    const next = convId
+      ? { projectId: params.projectId, conversationId: convId }
+      : undefined;
+    if (viewingTarget && !next) {
+      clearPresenceTarget(viewingTarget.projectId, viewingTarget.conversationId);
+    }
+    if (
+      next &&
+      (!viewingTarget ||
+        viewingTarget.projectId !== next.projectId ||
+        viewingTarget.conversationId !== next.conversationId)
+    ) {
+      setPresenceTarget(next.projectId, next.conversationId);
+    }
+    viewingTarget = next;
+  });
+  onCleanup(() => {
+    if (viewingTarget) {
+      clearPresenceTarget(viewingTarget.projectId, viewingTarget.conversationId);
+    }
+  });
 
   // The project's own conversation id is the channel id agents address —
   // copy it so the user can paste it straight into an agent's harness.
   async function copyChannelId() {
-    const conv = await api.projectConversation(params.projectId);
+    const conv = projectConv() ?? (await api.projectConversation(params.projectId));
     if (await copyText(conv.id)) {
       setChannelCopied(true);
       setTimeout(() => setChannelCopied(false), 1500);
@@ -1868,7 +1995,11 @@ export default function ProjectPage() {
       <Show when={project()} keyed>
         {(p) => (
           <div class="hidden lg:block">
-            <ContextRail project={p} onOpenView={openView} />
+            <ContextRail
+              project={p}
+              mainConversationId={projectConv()?.id}
+              onOpenView={openView}
+            />
           </div>
         )}
       </Show>

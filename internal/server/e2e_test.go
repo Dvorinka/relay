@@ -155,11 +155,27 @@ func TestCanonicalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Attachments need object storage; a two-method fake is enough for the
+	// small single-part PUTs this test makes.
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("ETag", `"test-etag"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer s3.Close()
+
 	cfg := config.Config{
-		DatabaseURL:     dsn,
-		AuthSecret:      "test-secret-test-secret-test-secret",
-		InsecureDev:     true,
-		SessionTTLHours: 1,
+		DatabaseURL:         dsn,
+		AuthSecret:          "test-secret-test-secret-test-secret",
+		InsecureDev:         true,
+		SessionTTLHours:     1,
+		StorageEndpoint:     s3.URL,
+		StorageRegion:       "us-east-1",
+		StorageAccessKey:    "test",
+		StorageSecretKey:    "test",
+		StorageBucket:       "relay-test",
+		StoragePresignTTL:   60,
+		StorageMaxUploadMiB: 25,
 	}
 	srv := httptest.NewServer(New(cfg, zap.NewNop(), pool, "test"))
 	defer srv.Close()
@@ -196,7 +212,7 @@ func TestCanonicalFlow(t *testing.T) {
 		t.Fatalf("review_mode = %v", agent["review_mode"])
 	}
 	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", agentID, projID),
-		`{"scopes":["project:read","review:read","review:write","message:read","message:write"]}`)
+		`{"scopes":["project:read","review:read","review:write","message:read","message:write","brief:read","brief:write","issue:write"]}`)
 	if code != 200 {
 		t.Fatalf("grant: %d", code)
 	}
@@ -338,6 +354,18 @@ func TestCanonicalFlow(t *testing.T) {
 	if listed["secret"] != nil || !strings.HasPrefix(listed["secret_hint"].(string), "whsec_") {
 		t.Fatalf("list leaks/hides secret wrongly: %v", listed)
 	}
+	catalog := map[string]bool{}
+	for _, raw := range whl["catalog"].([]any) {
+		catalog[raw.(string)] = true
+	}
+	for _, typ := range []string{"todo.changed", "thread.updated", "channel.updated", "github.ci"} {
+		if !catalog[typ] {
+			t.Fatalf("webhook catalog missing %s: %v", typ, whl["catalog"])
+		}
+	}
+	if catalog["todo.created"] || catalog["todo.updated"] || catalog["project.created"] {
+		t.Fatalf("catalog still advertises events subscribers can never receive: %v", whl["catalog"])
+	}
 
 	// creating an issue dispatches issue.created to the receiver
 	code, issue := c.call("POST", "/api/projects/"+projID+"/issues",
@@ -386,6 +414,244 @@ func TestCanonicalFlow(t *testing.T) {
 			t.Fatal("delivery never recorded")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+
+	// The catalog names real bus types: todo.changed subscriptions are accepted
+	// and receive an actual signed delivery when a project todo changes.
+	code, todoWh := c.call("POST", "/api/projects/"+projID+"/webhooks",
+		fmt.Sprintf(`{"url":%q,"events":["todo.changed","attachment.created"]}`, hookReceiver.URL))
+	if code != 201 {
+		t.Fatalf("todo webhook create: %d %v", code, todoWh)
+	}
+	code, todo := c.call("POST", "/api/projects/"+projID+"/todos", `{"content":"webhook catalog todo"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("todo create: %d %v", code, todo)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "todo.changed" {
+			t.Fatalf("todo delivery type = %q", d.typ)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no todo.changed delivery within 10s")
+	}
+
+	// attachment.created is real too: uploads publish metadata through the
+	// same bus -> outbound webhook pipeline.
+	code, att := c.call("POST", "/api/projects/"+projID+"/attachments",
+		`{"name":"trace.log","data":"aGVsbG8="}`)
+	if code != 201 {
+		t.Fatalf("attachment upload: %d %v", code, att)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "attachment.created" {
+			t.Fatalf("attachment delivery type = %q", d.typ)
+		}
+		var env struct {
+			Data struct {
+				Attachment map[string]any `json:"attachment"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(d.body, &env); err != nil ||
+			env.Data.Attachment["filename"] != "trace.log" {
+			t.Fatalf("attachment delivery payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no attachment.created delivery within 10s")
+	}
+
+	// idea.* is part of the same truthful catalog: REST and MCP mutations
+	// emit lifecycle events, but the payload stays a metadata hint — scenes and
+	// summaries can be large and are fetched by id instead.
+	code, ideaWh := c.call("POST", "/api/projects/"+projID+"/webhooks",
+		fmt.Sprintf(`{"url":%q,"events":["idea.*"]}`, hookReceiver.URL))
+	if code != 201 {
+		t.Fatalf("idea webhook create: %d %v", code, ideaWh)
+	}
+	code, idea := c.call("POST", "/api/projects/"+projID+"/ideas",
+		`{"title":"webhook idea","summary":"not in the event","scene":{"elements":[{"type":"rectangle"}]}}`)
+	if code != 201 {
+		t.Fatalf("idea create: %d %v", code, idea)
+	}
+	ideaID := idea["id"].(string)
+	var ideaEnv struct {
+		Data struct {
+			Idea map[string]any `json:"idea"`
+		} `json:"data"`
+	}
+	// Conversion publishes two domain facts. The outbound worker deliberately
+	// delivers events concurrently, so assert the pair as a set rather than
+	// inventing ordering the transport does not guarantee.
+	waitConversion := func(label, ideaID, issueTitle string) {
+		t.Helper()
+		seenIssue, seenIdea := false, false
+		timeout := time.After(10 * time.Second)
+		for !seenIssue || !seenIdea {
+			select {
+			case d = <-received:
+				var env struct {
+					Data map[string]map[string]any `json:"data"`
+				}
+				if err := json.Unmarshal(d.body, &env); err != nil {
+					t.Fatalf("%s conversion payload: %v", label, err)
+				}
+				switch d.typ {
+				case "issue.created":
+					issue := env.Data["issue"]
+					if issue["id"] == nil || issue["project_id"] != projID ||
+						issue["title"] != issueTitle || issue["status"] != "backlog" {
+						t.Fatalf("%s conversion issue payload = %s", label, d.body)
+					}
+					seenIssue = true
+				case "idea.updated":
+					idea := env.Data["idea"]
+					if idea["id"] != ideaID || idea["status"] != "converted" {
+						t.Fatalf("%s conversion idea payload = %s", label, d.body)
+					}
+					seenIdea = true
+				default:
+					t.Fatalf("%s conversion unexpected delivery type = %q", label, d.typ)
+				}
+			case <-timeout:
+				t.Fatalf("%s conversion deliveries incomplete: issue=%v idea=%v", label, seenIssue, seenIdea)
+			}
+		}
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.created" {
+			t.Fatalf("idea create delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil {
+			t.Fatalf("idea create payload: %v", err)
+		}
+		if ideaEnv.Data.Idea["id"] != ideaID || ideaEnv.Data.Idea["title"] != "webhook idea" ||
+			ideaEnv.Data.Idea["status"] != "open" || ideaEnv.Data.Idea["project_id"] != projID {
+			t.Fatalf("idea created payload = %s", d.body)
+		}
+		if _, ok := ideaEnv.Data.Idea["scene"]; ok {
+			t.Fatalf("idea event leaks scene: %s", d.body)
+		}
+		if _, ok := ideaEnv.Data.Idea["summary"]; ok {
+			t.Fatalf("idea event leaks summary: %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no idea.created delivery within 10s")
+	}
+	code, conv := c.call("POST", "/api/ideas/"+ideaID+"/convert", `{"kind":"issue"}`)
+	if code != 201 {
+		t.Fatalf("idea convert: %d %v", code, conv)
+	}
+	waitConversion("rest", ideaID, "webhook idea")
+	code, upd := c.call("PATCH", "/api/ideas/"+ideaID,
+		`{"title":"webhook idea v2","status":"archived"}`)
+	if code != 200 {
+		t.Fatalf("idea update: %d %v", code, upd)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.updated" {
+			t.Fatalf("idea update delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil ||
+			ideaEnv.Data.Idea["title"] != "webhook idea v2" ||
+			ideaEnv.Data.Idea["status"] != "archived" {
+			t.Fatalf("idea updated payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no idea.updated delivery within 10s")
+	}
+	code, del := c.call("DELETE", "/api/ideas/"+ideaID, "")
+	if code != 204 {
+		t.Fatalf("idea delete: %d %v", code, del)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.deleted" {
+			t.Fatalf("idea delete delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil || ideaEnv.Data.Idea["id"] != ideaID {
+			t.Fatalf("idea deleted payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no idea.deleted delivery within 10s")
+	}
+
+	// Agent-authored ideas take the MCP path; they must not bypass the event
+	// stream merely because no REST handler was involved.
+	_, env = c.mcp(token, sid, "71", "tools/call", fmt.Sprintf(
+		`{"name":"create_idea","arguments":{"project_id":%q,"title":"agent webhook idea"}}`, projID))
+	mcpIdea := mcpToolResult(t, env)
+	mcpIdeaID := mcpIdea["id"].(string)
+	select {
+	case d = <-received:
+		if d.typ != "idea.created" {
+			t.Fatalf("mcp idea create delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil || ideaEnv.Data.Idea["id"] != mcpIdeaID {
+			t.Fatalf("mcp idea created payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP idea.created delivery within 10s")
+	}
+	_, env = c.mcp(token, sid, "74", "tools/call", fmt.Sprintf(
+		`{"name":"idea_to_issue","arguments":{"idea_id":%q}}`, mcpIdeaID))
+	mcpToolResult(t, env)
+	waitConversion("mcp", mcpIdeaID, "agent webhook idea")
+	_, env = c.mcp(token, sid, "72", "tools/call", fmt.Sprintf(
+		`{"name":"update_idea","arguments":{"idea_id":%q,"title":"agent webhook idea v2"}}`, mcpIdeaID))
+	mcpToolResult(t, env)
+	select {
+	case d = <-received:
+		if d.typ != "idea.updated" {
+			t.Fatalf("mcp idea update delivery type = %q", d.typ)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP idea.updated delivery within 10s")
+	}
+	_, env = c.mcp(token, sid, "73", "tools/call", fmt.Sprintf(
+		`{"name":"delete_idea","arguments":{"idea_id":%q}}`, mcpIdeaID))
+	mcpToolResult(t, env)
+	select {
+	case d = <-received:
+		if d.typ != "idea.deleted" {
+			t.Fatalf("mcp idea delete delivery type = %q", d.typ)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP idea.deleted delivery within 10s")
+	}
+
+	// Platform-wide ideas still have no project idea audience, but converting
+	// one into a project issue must publish the resulting issue to that project.
+	code, platformIdea := c.call("POST", "/api/workspaces/"+wsID+"/ideas",
+		`{"title":"platform conversion idea"}`)
+	if code != 201 {
+		t.Fatalf("platform idea create: %d %v", code, platformIdea)
+	}
+	code, platformConv := c.call("POST", "/api/ideas/"+platformIdea["id"].(string)+"/convert",
+		fmt.Sprintf(`{"kind":"issue","project_id":%q}`, projID))
+	if code != 201 {
+		t.Fatalf("platform idea convert: %d %v", code, platformConv)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "issue.created" {
+			t.Fatalf("platform conversion delivery type = %q", d.typ)
+		}
+		var env struct {
+			Data map[string]map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(d.body, &env); err != nil {
+			t.Fatalf("platform conversion payload: %v", err)
+		}
+		issue := env.Data["issue"]
+		if issue["project_id"] != projID || issue["title"] != "platform conversion idea" ||
+			!strings.HasPrefix(issue["key"].(string), "E2E-") {
+			t.Fatalf("platform conversion issue payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no platform conversion issue.created delivery within 10s")
 	}
 
 	// synthetic test event queues through the same path
@@ -2457,7 +2723,7 @@ func TestMCPAgentSurface(t *testing.T) {
 	if anns["reply"] == nil {
 		t.Fatal("reply alias not registered")
 	}
-	for _, name := range []string{"get_messages", "activity", "list_unread", "whoami", "await_review", "await_message", "inbox", "search_messages", "list_issues"} {
+	for _, name := range []string{"get_messages", "activity", "list_unread", "whoami", "await_review", "await_message", "await_event", "inbox", "search_messages", "list_issues", "journal_list"} {
 		a := anns[name]
 		if a == nil || a["readOnlyHint"] != true || a["destructiveHint"] == true {
 			t.Fatalf("%s annotations = %v, want readOnly+non-destructive", name, a)
@@ -2492,6 +2758,70 @@ func TestMCPAgentSurface(t *testing.T) {
 	env = callTool("41", "send_message", fmt.Sprintf(`{"conversation_id":%q}`, convID))
 	if got := toolText(env); !strings.Contains(got, "body") {
 		t.Fatalf("missing body error = %q", got)
+	}
+
+	// --- create_channel is scope-gated, then idempotent by name ---
+	env = callTool("42", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"agent ops"}`, projID))
+	if got := toolText(env); got != "missing scope: channel:write" {
+		t.Fatalf("create_channel without scope = %q", got)
+	}
+	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", agentID, projID),
+		`{"scopes":["project:read","message:read","message:write","issue:read","channel:write"]}`)
+	if code != 200 {
+		t.Fatalf("channel:write grant: %d", code)
+	}
+	env = callTool("43", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"  agent   ops  "}`, projID))
+	ch := toolMap(env)["channel"].(map[string]any)
+	if toolMap(env)["created"] != true || ch["name"] != "agent ops" {
+		t.Fatalf("create_channel = %v", toolMap(env))
+	}
+	channelID := ch["id"].(string)
+	env = callTool("44", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"AGENT OPS"}`, projID))
+	again := toolMap(env)
+	if again["created"] != false || again["channel"].(map[string]any)["id"] != channelID {
+		t.Fatalf("create_channel idempotency = %v", again)
+	}
+	code, chans := c.call("GET", "/api/projects/"+projID+"/channels", "")
+	if code != 200 || len(chans["channels"].([]any)) != 1 {
+		t.Fatalf("agent-created channel missing from REST list: %d %v", code, chans)
+	}
+
+	// --- await_event: scope-specific denial, then live channel wake ---
+	env = callTool("45", "await_event",
+		fmt.Sprintf(`{"project_id":%q,"event_type":"review.created","timeout_s":1}`, projID))
+	if got := toolText(env); got != "missing scope: review:read" {
+		t.Fatalf("await_event without event scope = %q", got)
+	}
+	type eventWait struct{ env map[string]any }
+	eventDone := make(chan eventWait, 1)
+	go func() {
+		_, env := c.mcp(token, sid, "46", "tools/call",
+			fmt.Sprintf(`{"name":"await_event","arguments":{"project_id":%q,"event_type":"channel.created","timeout_s":15}}`, projID))
+		eventDone <- eventWait{env}
+	}()
+	time.Sleep(400 * time.Millisecond)
+	env = callTool("47", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"ci alerts"}`, projID))
+	if toolMap(env)["created"] != true {
+		t.Fatalf("second create_channel = %v", toolMap(env))
+	}
+	select {
+	case got := <-eventDone:
+		res := toolMap(got.env)
+		if res["status"] != "event" {
+			t.Fatalf("await_event live = %v", res)
+		}
+		ev, _ := res["event"].(map[string]any)
+		data, _ := ev["data"].(map[string]any)
+		ch, _ := data["channel"].(map[string]any)
+		if ev["type"] != "channel.created" || ch["name"] != "ci alerts" {
+			t.Fatalf("await_event delivered %v", ev)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("await_event did not deliver channel.created")
 	}
 
 	// --- reply alias posts as child of reply_to with no conversation_id ---

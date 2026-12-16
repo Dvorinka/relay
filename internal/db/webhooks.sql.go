@@ -46,10 +46,10 @@ func (q *Queries) ActiveWebhooksForProject(ctx context.Context, projectID pgtype
 }
 
 const createInboundHook = `-- name: CreateInboundHook :one
-insert into inbound_hooks (project_id, conversation_id, name, token_hash, created_by, kind, header_template)
+insert into inbound_hooks (project_id, conversation_id, name, token_hash, created_by, kind, header_template, payload_map)
 values ($1, $2, $3, $4, $5,
-        $6, $7)
-returning id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template
+        $6, $7, $8)
+returning id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template, payload_map
 `
 
 type CreateInboundHookParams struct {
@@ -60,6 +60,7 @@ type CreateInboundHookParams struct {
 	CreatedBy      pgtype.UUID `json:"created_by"`
 	Kind           string      `json:"kind"`
 	HeaderTemplate string      `json:"header_template"`
+	PayloadMap     []byte      `json:"payload_map"`
 }
 
 func (q *Queries) CreateInboundHook(ctx context.Context, arg CreateInboundHookParams) (InboundHook, error) {
@@ -71,6 +72,7 @@ func (q *Queries) CreateInboundHook(ctx context.Context, arg CreateInboundHookPa
 		arg.CreatedBy,
 		arg.Kind,
 		arg.HeaderTemplate,
+		arg.PayloadMap,
 	)
 	var i InboundHook
 	err := row.Scan(
@@ -85,6 +87,7 @@ func (q *Queries) CreateInboundHook(ctx context.Context, arg CreateInboundHookPa
 		&i.LastUsedAt,
 		&i.Kind,
 		&i.HeaderTemplate,
+		&i.PayloadMap,
 	)
 	return i, err
 }
@@ -147,7 +150,7 @@ func (q *Queries) DeleteWebhook(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getInboundHookByTokenHash = `-- name: GetInboundHookByTokenHash :one
-select id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template from inbound_hooks where token_hash = $1 and enabled
+select id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template, payload_map from inbound_hooks where token_hash = $1 and enabled
 `
 
 func (q *Queries) GetInboundHookByTokenHash(ctx context.Context, tokenHash string) (InboundHook, error) {
@@ -165,12 +168,13 @@ func (q *Queries) GetInboundHookByTokenHash(ctx context.Context, tokenHash strin
 		&i.LastUsedAt,
 		&i.Kind,
 		&i.HeaderTemplate,
+		&i.PayloadMap,
 	)
 	return i, err
 }
 
 const getInboundHookForUser = `-- name: GetInboundHookForUser :one
-select h.id, h.project_id, h.conversation_id, h.name, h.token_hash, h.enabled, h.created_by, h.created_at, h.last_used_at, h.kind, h.header_template, p.workspace_id
+select h.id, h.project_id, h.conversation_id, h.name, h.token_hash, h.enabled, h.created_by, h.created_at, h.last_used_at, h.kind, h.header_template, h.payload_map, p.workspace_id
 from inbound_hooks h
 join projects p on p.id = h.project_id
 join workspace_members wm on wm.workspace_id = p.workspace_id and wm.user_id = $1
@@ -194,6 +198,7 @@ type GetInboundHookForUserRow struct {
 	LastUsedAt     pgtype.Timestamptz `json:"last_used_at"`
 	Kind           string             `json:"kind"`
 	HeaderTemplate string             `json:"header_template"`
+	PayloadMap     []byte             `json:"payload_map"`
 	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
 }
 
@@ -213,6 +218,7 @@ func (q *Queries) GetInboundHookForUser(ctx context.Context, arg GetInboundHookF
 		&i.LastUsedAt,
 		&i.Kind,
 		&i.HeaderTemplate,
+		&i.PayloadMap,
 		&i.WorkspaceID,
 	)
 	return i, err
@@ -336,7 +342,7 @@ func (q *Queries) InsertInboundThread(ctx context.Context, arg InsertInboundThre
 }
 
 const listInboundHooks = `-- name: ListInboundHooks :many
-select id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template from inbound_hooks where project_id = $1 order by created_at desc
+select id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template, payload_map from inbound_hooks where project_id = $1 order by created_at desc
 `
 
 func (q *Queries) ListInboundHooks(ctx context.Context, projectID pgtype.UUID) ([]InboundHook, error) {
@@ -360,6 +366,7 @@ func (q *Queries) ListInboundHooks(ctx context.Context, projectID pgtype.UUID) (
 			&i.LastUsedAt,
 			&i.Kind,
 			&i.HeaderTemplate,
+			&i.PayloadMap,
 		); err != nil {
 			return nil, err
 		}
@@ -486,7 +493,7 @@ func (q *Queries) RecordWebhookDelivery(ctx context.Context, arg RecordWebhookDe
 const rotateInboundHook = `-- name: RotateInboundHook :one
 update inbound_hooks set token_hash = $1
 where id = $2
-returning id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template
+returning id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template, payload_map
 `
 
 type RotateInboundHookParams struct {
@@ -509,6 +516,7 @@ func (q *Queries) RotateInboundHook(ctx context.Context, arg RotateInboundHookPa
 		&i.LastUsedAt,
 		&i.Kind,
 		&i.HeaderTemplate,
+		&i.PayloadMap,
 	)
 	return i, err
 }
@@ -543,9 +551,10 @@ update inbound_hooks set
     name = coalesce($1, name),
     enabled = coalesce($2, enabled),
     kind = coalesce($3, kind),
-    header_template = coalesce($4, header_template)
-where id = $5
-returning id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template
+    header_template = coalesce($4, header_template),
+    payload_map = coalesce($5, payload_map)
+where id = $6
+returning id, project_id, conversation_id, name, token_hash, enabled, created_by, created_at, last_used_at, kind, header_template, payload_map
 `
 
 type UpdateInboundHookParams struct {
@@ -553,6 +562,7 @@ type UpdateInboundHookParams struct {
 	Enabled        pgtype.Bool `json:"enabled"`
 	Kind           pgtype.Text `json:"kind"`
 	HeaderTemplate pgtype.Text `json:"header_template"`
+	PayloadMap     []byte      `json:"payload_map"`
 	ID             pgtype.UUID `json:"id"`
 }
 
@@ -562,6 +572,7 @@ func (q *Queries) UpdateInboundHook(ctx context.Context, arg UpdateInboundHookPa
 		arg.Enabled,
 		arg.Kind,
 		arg.HeaderTemplate,
+		arg.PayloadMap,
 		arg.ID,
 	)
 	var i InboundHook
@@ -577,6 +588,7 @@ func (q *Queries) UpdateInboundHook(ctx context.Context, arg UpdateInboundHookPa
 		&i.LastUsedAt,
 		&i.Kind,
 		&i.HeaderTemplate,
+		&i.PayloadMap,
 	)
 	return i, err
 }

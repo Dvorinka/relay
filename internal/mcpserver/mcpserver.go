@@ -38,6 +38,9 @@ import (
 	"github.com/Dvorinka/relay/internal/db"
 	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/github"
+	"github.com/Dvorinka/relay/internal/ideas"
+	"github.com/Dvorinka/relay/internal/issues"
+	"github.com/Dvorinka/relay/internal/journal"
 	"github.com/Dvorinka/relay/internal/localfiles"
 	"github.com/Dvorinka/relay/internal/mentions"
 	"github.com/Dvorinka/relay/internal/push"
@@ -85,6 +88,8 @@ type Service struct {
 	Bus *events.Hub
 	// Push fans out web-push notifications. Optional.
 	Push *push.Service
+	// Journal receives durable work-log entries. Optional.
+	Journal *journal.Service
 
 	mu      sync.Mutex
 	windows map[[16]byte]time.Time // token id -> current minute window start
@@ -94,13 +99,13 @@ type Service struct {
 // New builds the gin handler for POST /mcp. It performs bearer auth,
 // rate limiting, and last_used_at bookkeeping, then hands the request
 // to the mcp-go streamable HTTP transport.
-func New(q *db.Queries, store *storage.Store, maxUpload int64, limited bool, log *zap.Logger, gh *github.Service, hub *events.Hub, pushSvc *push.Service, version string) gin.HandlerFunc {
+func New(q *db.Queries, store *storage.Store, maxUpload int64, limited bool, log *zap.Logger, gh *github.Service, hub *events.Hub, pushSvc *push.Service, journalSvc *journal.Service, version string) gin.HandlerFunc {
 	if version == "" {
 		version = "dev"
 	}
 	s := &Service{
 		q: q, store: store, maxUpload: maxUpload, limited: limited, gh: gh, log: log,
-		Bus: hub, Push: pushSvc, version: version,
+		Bus: hub, Push: pushSvc, Journal: journalSvc, version: version,
 		windows: make(map[[16]byte]time.Time),
 		counts:  make(map[[16]byte]int),
 	}
@@ -308,13 +313,14 @@ var readOnlyTools = map[string]bool{
 	"ops_summary": true, "get_messages": true, "get_message": true,
 	"get_attachment": true, "search_messages": true, "list_issues": true,
 	"get_issue": true, "list_pins": true, "list_project_files": true,
-	"read_project_file": true, "todo_list": true, "list_mentionables": true,
-	"get_review": true, "list_reviews": true, "await_review": true,
-	"await_message": true, "inbox": true,
+	"read_project_file": true, "todo_list": true, "journal_list": true,
+	"list_mentionables": true,
+	"get_review":        true, "list_reviews": true, "await_review": true,
+	"await_message": true, "await_event": true, "inbox": true,
 	"get_brief_policy": true, "list_briefs": true, "get_brief": true,
 	"list_ideas": true, "get_idea": true,
 	"github_list_issues": true, "github_get_issue": true, "github_list_prs": true,
-	"github_get_pr": true, "github_ci_runs": true,
+	"github_get_pr": true, "github_pr_checks": true, "github_ci_runs": true,
 }
 
 // destructiveTools are the real deletes (plus todo_sync, which deletes
@@ -400,6 +406,13 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("project_id", mcp.Description("Resolves the project's main conversation")),
 		mcp.WithNumber("timeout_s", mcp.Description("Max seconds to block, default 55, cap 55")),
 	), s.awaitMessage)
+
+	s.addTool(srv, mcp.NewTool("await_event",
+		mcp.WithDescription("Block until a live project event of event_type arrives — the MCP-native wake primitive. Use 'github.ci' to wake on CI/deploy/release updates, then inspect github_pr_checks or github_ci_runs; channel.created, todo.changed, issue.updated, review.responded and the other bus types work too. Returns {status:'event', event:{type,project_id,data}} or {status:'timeout'} after timeout_s (default 55, cap 55). Only future events are delivered: check current state first, then wait. Requires the scope matching the event type."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithString("event_type", mcp.Required(), mcp.Description("Exact event type, e.g. github.ci or channel.created")),
+		mcp.WithNumber("timeout_s", mcp.Description("Max seconds to block, default 55, cap 55")),
+	), s.awaitEvent)
 
 	s.addTool(srv, mcp.NewTool("list_projects",
 		mcp.WithDescription("List the projects this agent has been granted access to."),
@@ -493,6 +506,12 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("client_msg_id", mcp.Description("Agent-generated idempotency key — a duplicate submit returns the original message instead of double-posting")),
 	), s.sendMessage)
 
+	s.addTool(srv, mcp.NewTool("typing",
+		mcp.WithDescription("Broadcast an ephemeral typing indicator in a project or conversation. Nothing is persisted; clients expire it after a few seconds. Call at most once every few seconds while composing a longer answer."),
+		mcp.WithString("project_id"),
+		mcp.WithString("conversation_id"),
+	), s.typing)
+
 	// reply is an alias of send_message (kept for agents that guess the name);
 	// prefer send_message. Same schema, same handler.
 	s.addTool(srv, mcp.NewTool("reply",
@@ -518,6 +537,18 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithDescription("Delete one of this agent's own messages. Allowed only while no agent has read it."),
 		mcp.WithString("message_id", mcp.Required()),
 	), s.deleteMessage)
+
+	s.addTool(srv, mcp.NewTool("create_channel",
+		mcp.WithDescription("Create a persistent named channel in a granted project (requires channel:write). Names are unique per project case-insensitively; calling with an existing name returns that channel with created=false instead of failing, so retries are safe."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithString("name", mcp.Required(), mcp.Description("1-60 chars; whitespace is trimmed/collapsed")),
+	), s.createChannel)
+
+	s.addTool(srv, mcp.NewTool("set_channel_default",
+		mcp.WithDescription("Set the default routing agent for a channel (requires channel:write). Future otherwise-unaddressed channel messages emit a targeted agent.wake for that agent; explicit @agent mentions still win. Pass an empty agent_id to clear routing. The target must already have message:read on the project — routing never grants access."),
+		mcp.WithString("channel_id", mcp.Required()),
+		mcp.WithString("agent_id", mcp.Required(), mcp.Description("Target agent uuid; empty string clears the default")),
+	), s.setChannelDefault)
 
 	s.addTool(srv, mcp.NewTool("create_thread",
 		mcp.WithDescription("Open (or get) the thread rooted at a message: a focused side conversation. Use it for anything bigger than a quick answer — plans in progress, multi-step work, open questions, anything that needs back-and-forth — so the channel stays readable. Posts a 'started a thread' notice into the channel. One thread per message; threads cannot nest. Afterwards post into it via send_message with conversation_id=<thread id>."),
@@ -629,6 +660,12 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithNumber("number", mcp.Required()),
 	), s.ghGetPR)
 
+	s.addTool(srv, mcp.NewTool("github_pr_checks",
+		mcp.WithDescription("Read the CI check runs on a pull request's head commit. Returns each check plus a summary state (passing|pending|failing|none) so an agent can decide whether to fix, rerun, or merge without a human relay."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithNumber("number", mcp.Required()),
+	), s.ghPRChecks)
+
 	s.addTool(srv, mcp.NewTool("github_create_issue",
 		mcp.WithDescription("File a new issue on the project's linked GitHub repository. The issue is mirrored onto the project board."),
 		mcp.WithString("project_id", mcp.Required()),
@@ -729,6 +766,18 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("project_id", mcp.Required()),
 		mcp.WithArray("items", mcp.Required(), mcp.Description("ordered list: [{id?, content, status?, issue_id?}] — status todo|in_progress|done; omit id to create")),
 	), s.todoSync)
+
+	s.addTool(srv, mcp.NewTool("journal_list",
+		mcp.WithDescription("Read the project's durable work journal, newest first. Entries are filtered by your read scopes (message/review/issue); hidden counts what was omitted. Use it to answer 'what happened overnight' or regain context after a restart."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithNumber("limit", mcp.Description("1-200 entries; default 50")),
+	), s.journalList)
+
+	s.addTool(srv, mcp.NewTool("journal_add",
+		mcp.WithDescription("Append one concise note to the project's durable work journal (max 1000 chars). Use for decisions, blockers, and handoff context. Do not duplicate routine milestones — work_start/work_stop, reviews, and completed todos already write journal entries automatically."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithString("body", mcp.Required()),
+	), s.journalAdd)
 
 	s.addTool(srv, mcp.NewTool("mark_message_read",
 		mcp.WithDescription("Mark a message as read by this agent."),
@@ -1152,6 +1201,10 @@ func (s *Service) listConversations(ctx context.Context, req mcp.CallToolRequest
 		if c.Title.Valid {
 			e["name"] = c.Title.String
 		}
+		if c.DefaultAgentID.Valid {
+			e["default_agent_id"] = c.DefaultAgentID.String()
+			e["default_agent_self"] = c.DefaultAgentID.Bytes == agent(ctx).ID.Bytes
+		}
 		if c.IssueNumber.Valid {
 			e["issue_key"] = fmt.Sprintf("%s-%d", pkey, c.IssueNumber.Int32)
 			if c.IssueTitle.Valid {
@@ -1408,6 +1461,55 @@ func (s *Service) awaitMessage(ctx context.Context, req mcp.CallToolRequest) (*m
 			if r, err := latestUnread(); err == nil && r != nil {
 				return respond(r.ID)
 			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return jsonResult(gin.H{"status": "timeout"})
+		}
+	}
+}
+
+// awaitEvent is the MCP-native form of /api/agent/events for clients that
+// cannot hold a second SSE stream open while making synchronous tool calls.
+// Events are ephemeral by design; state reads remain the source of truth.
+func (s *Service) awaitEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	pid, err := uuidArg(req, "project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	eventType, err := req.RequireString("event_type")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	eventType = strings.TrimSpace(eventType)
+	if eventType == "" {
+		return mcp.NewToolResultError("event_type must not be empty"), nil
+	}
+	if err := s.scope(ctx, pid, events.RequiredScope(eventType)); err != nil {
+		return errResult(err)
+	}
+	if s.Bus == nil {
+		return errResult(errors.New("event hub unavailable; poll current state instead"))
+	}
+	timeout := clampInt(req.GetInt("timeout_s", 55), 1, 55)
+	timer := time.NewTimer(time.Duration(timeout) * time.Second)
+	defer timer.Stop()
+	sub, ch := s.Bus.Subscribe()
+	defer s.Bus.Unsubscribe(sub)
+	pidStr := pid.String()
+	for {
+		select {
+		case e, ok := <-ch:
+			if !ok {
+				return errResult(errors.New("event hub closed"))
+			}
+			if e.Type != eventType || e.ProjectID.String() != pidStr ||
+				!e.ForAgent(uuid.UUID(agent(ctx).ID.Bytes)) {
+				continue
+			}
+			return jsonResult(gin.H{"status": "event", "event": gin.H{
+				"type": e.Type, "project_id": e.ProjectID.String(), "data": e.Data,
+			}})
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timer.C:
@@ -2148,6 +2250,34 @@ func issueJSON(i db.Issue, assigneeName pgtype.Text, projectKey string) gin.H {
 	}
 }
 
+// typing broadcasts the same ephemeral event the web composer emits —
+// nothing persists, so absence of the hub is a no-op rather than an error.
+func (s *Service) typing(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cid, toolErr := s.resolveConversationArg(ctx, req)
+	if toolErr != nil {
+		return toolErr, nil
+	}
+	pid, err := s.q.ResolveConversationProject(ctx, cid)
+	if err != nil {
+		return errResult(err)
+	}
+	if err := s.scope(ctx, pid, "message:write"); err != nil {
+		return errResult(err)
+	}
+	if s.Bus != nil {
+		projectID, _ := uuid.FromBytes(pid.Bytes[:])
+		a := agent(ctx)
+		s.Bus.Publish(events.Event{Type: "typing", ProjectID: projectID,
+			Data: map[string]any{
+				"conversation_id": cid.String(),
+				"user": map[string]any{
+					"id": a.ID.String(), "name": a.Name, "kind": "agent",
+				},
+			}})
+	}
+	return jsonResult(gin.H{"ok": true})
+}
+
 func (s *Service) sendMessage(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var cid pgtype.UUID
 	var pid pgtype.UUID
@@ -2327,14 +2457,17 @@ func (s *Service) sendMessage(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	out := s.messageJSONFull(ctx, m)
 	s.publish(ctx, cid, "message.created", map[string]any{"conversation_id": cid.String(), "message": s.messageFrame(ctx, m)})
-	// A reply inside a thread bumps the parent message's chip live.
-	if conv, err := s.q.GetConversationByID(ctx, cid); err == nil && conv.Kind == "thread" {
-		if tr, err := s.q.GetThread(ctx, cid); err == nil {
-			s.publish(ctx, tr.ParentConversationID, "thread.updated", map[string]any{
-				"conversation_id":   tr.ParentConversationID.String(),
-				"parent_message_id": tr.ParentMessageID.String(),
-				"thread":            threadOut(tr),
-			})
+	if conv, err := s.q.GetConversationByID(ctx, cid); err == nil {
+		conversations.PublishAgentWakes(ctx, s.q, s.Bus, conv, m.ID, refs, agent(ctx).ID, silent)
+		// A reply inside a thread bumps the parent message's chip live.
+		if conv.Kind == "thread" {
+			if tr, err := s.q.GetThread(ctx, cid); err == nil {
+				s.publish(ctx, tr.ParentConversationID, "thread.updated", map[string]any{
+					"conversation_id":   tr.ParentConversationID.String(),
+					"parent_message_id": tr.ParentMessageID.String(),
+					"thread":            threadOut(tr),
+				})
+			}
 		}
 	}
 	// silent = no push; an @mention still earns one — that is the contract
@@ -2373,8 +2506,8 @@ func (s *Service) createIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	i, err := s.q.CreateIssueForAgent(ctx, db.CreateIssueForAgentParams{
 		ProjectID: pid, Number: n, Title: title,
-		Description: req.GetString("description", ""),
-		Priority:    prio, AgentID: agent(ctx).ID,
+		Description: req.GetString("description", ""), Status: "todo",
+		Priority: prio, AgentID: agent(ctx).ID,
 	})
 	if err != nil {
 		return errResult(err)
@@ -2626,6 +2759,122 @@ func (s *Service) postThreadNotice(ctx context.Context, parentConvID, threadID p
 
 // createThread mirrors POST /messages/:id/thread: idempotent per parent
 // message, titles fall back to the excerpt, nesting is refused.
+func cleanChannelName(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.Join(strings.Fields(v), " ")
+	if len([]rune(v)) < 1 || len([]rune(v)) > 60 {
+		return ""
+	}
+	return v
+}
+
+func mcpChannelJSON(conv db.Conversation) gin.H {
+	var defaultAgent any
+	if conv.DefaultAgentID.Valid {
+		defaultAgent = conv.DefaultAgentID.String()
+	}
+	return gin.H{
+		"id": conv.ID.String(), "conversation_id": conv.ID.String(),
+		"project_id": conv.ProjectID.String(), "kind": conv.Kind,
+		"name": conv.Title.String, "agents_blocked": conv.AgentsBlocked,
+		"default_agent_id": defaultAgent,
+		"intake_mode":      conv.IntakeMode, "created_at": conv.CreatedAt.Time,
+	}
+}
+
+// createChannel gives agents the same structural primitive humans have:
+// durable workspaces for long-running work, not one thread per task. The
+// unique index makes retries naturally idempotent.
+func (s *Service) createChannel(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	pid, err := uuidArg(req, "project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := s.scope(ctx, pid, "channel:write"); err != nil {
+		return errResult(err)
+	}
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	name = cleanChannelName(name)
+	if name == "" {
+		return mcp.NewToolResultError("channel name must be 1-60 characters"), nil
+	}
+	conv, err := s.q.CreateChannel(ctx, db.CreateChannelParams{
+		ProjectID: pid, Title: pgtype.Text{String: name, Valid: true},
+		CreatedByAgent: agent(ctx).ID,
+	})
+	created := true
+	if errors.Is(err, pgx.ErrNoRows) {
+		created = false
+		rows, lerr := s.q.ListChannels(ctx, pid)
+		if lerr != nil {
+			return errResult(lerr)
+		}
+		found := false
+		for _, ch := range rows {
+			if strings.EqualFold(ch.Title.String, name) {
+				conv = ch
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errResult(errors.New("channel conflict but existing channel not found"))
+		}
+	} else if err != nil {
+		return errResult(err)
+	}
+	out := mcpChannelJSON(conv)
+	if created {
+		s.publishPID(pid, "channel.created", map[string]any{"channel": out})
+	}
+	return jsonResult(gin.H{"channel": out, "created": created})
+}
+
+// setChannelDefault lets an agent with channel:write maintain routing for
+// autonomous lanes. It changes wake delivery only; ValidateDefaultAgent keeps
+// it from becoming a backdoor grant.
+func (s *Service) setChannelDefault(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cid, err := uuidArg(req, "channel_id")
+	if err != nil {
+		return mcp.NewToolResultError("invalid channel_id"), nil
+	}
+	if err := s.checkAgentConversation(ctx, cid); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	pid, err := s.q.ResolveConversationProject(ctx, cid)
+	if err != nil {
+		return errResult(err)
+	}
+	if err := s.scope(ctx, pid, "channel:write"); err != nil {
+		return errResult(err)
+	}
+	raw, err := req.RequireString("agent_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	var target pgtype.UUID
+	if strings.TrimSpace(raw) != "" {
+		if err := target.Scan(strings.TrimSpace(raw)); err != nil || !target.Valid {
+			return mcp.NewToolResultError("agent_id must be a uuid or empty"), nil
+		}
+		if err := conversations.ValidateDefaultAgent(ctx, s.q, pid, target); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	}
+	updated, err := s.q.SetChannelDefaultAgent(ctx, db.SetChannelDefaultAgentParams{
+		ID: cid, DefaultAgentID: target,
+	})
+	if err != nil {
+		return mcp.NewToolResultError("channel not found"), nil
+	}
+	out := mcpChannelJSON(updated)
+	s.publishPID(pid, "channel.updated", map[string]any{"channel": out})
+	return jsonResult(gin.H{"channel": out})
+}
+
 func (s *Service) createThread(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	mid, err := uuidArg(req, "message_id")
 	if err != nil {
@@ -2843,6 +3092,7 @@ func (s *Service) workStart(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	s.publish(ctx, cid, "message.created",
 		map[string]any{"conversation_id": cid.String(), "message": s.messageFrame(ctx, m)})
+	s.appendJournal(ctx, pid, journal.KindWorkStarted, "Started: "+title)
 	return jsonResult(gin.H{
 		"message_id":       mid.String(),
 		"conversation_id":  cid.String(),
@@ -2870,17 +3120,21 @@ func (s *Service) workStop(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		return errResult(errors.New("message not found"))
 	}
 	tags := make([]string, 0, len(m.Tags))
+	wasWorking := false
 	for _, t := range m.Tags {
-		if t != "work-in-progress" {
-			tags = append(tags, t)
+		if t == "work-in-progress" {
+			wasWorking = true
+			continue
 		}
+		tags = append(tags, t)
 	}
 	tags = append(tags, "work-done")
 	if err := s.q.SetMessageTags(ctx, db.SetMessageTagsParams{ID: mid, Tags: tags}); err != nil {
 		return errResult(err)
 	}
 	cid, _ := s.q.GetMessageConversation(ctx, mid)
-	if summary := strings.TrimSpace(req.GetString("summary", "")); summary != "" {
+	summary := strings.TrimSpace(req.GetString("summary", ""))
+	if summary != "" {
 		// summaries belong in the progress thread, not the main chat
 		target := cid
 		if tr, err := s.q.GetThreadByParentMessage(ctx, mid); err == nil {
@@ -2898,6 +3152,17 @@ func (s *Service) workStop(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if fresh, err := s.q.GetMessageFull(ctx, mid); err == nil {
 		s.publish(ctx, cid, "message.updated", map[string]any{
 			"conversation_id": cid.String(), "message": s.messageFrame(ctx, fresh)})
+	}
+	title := strings.TrimSpace(strings.TrimPrefix(m.Body, "Working on: "))
+	if title == "" {
+		title = "untitled work"
+	}
+	entry := "Finished: " + title
+	if summary != "" {
+		entry += "; " + summary
+	}
+	if wasWorking {
+		s.appendJournal(ctx, pid, journal.KindWorkFinished, entry)
 	}
 	return jsonResult(gin.H{"stopped": mid.String()})
 }
@@ -3314,11 +3579,11 @@ func (s *Service) ghRepo(ctx context.Context, req mcp.CallToolRequest) (db.Repos
 	return repos[0], nil
 }
 
-func (s *Service) ghClient(ctx context.Context) (*github.Client, error) {
+func (s *Service) ghClient(ctx context.Context, repo db.Repository) (github.Provider, error) {
 	if s.gh == nil {
 		return nil, errors.New("github integration unavailable")
 	}
-	return s.gh.Client(ctx)
+	return s.gh.ClientFor(ctx, repo)
 }
 
 func ghIssueJSON(i github.GHIssue, repo string) gin.H {
@@ -3342,7 +3607,7 @@ func (s *Service) ghListIssues(ctx context.Context, req mcp.CallToolRequest) (*m
 	}
 	author := strings.ToLower(strings.TrimSpace(req.GetString("author", "")))
 	query := strings.ToLower(strings.TrimSpace(req.GetString("q", "")))
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3374,7 +3639,7 @@ func (s *Service) ghGetIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3418,7 +3683,7 @@ func (s *Service) ghListPRs(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	author := strings.ToLower(strings.TrimSpace(req.GetString("author", "")))
 	query := strings.ToLower(strings.TrimSpace(req.GetString("q", "")))
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3454,7 +3719,7 @@ func (s *Service) ghGetPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3463,6 +3728,75 @@ func (s *Service) ghGetPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		return errResult(err)
 	}
 	return jsonResult(ghPRJSON(*p, r.Owner+"/"+r.Name))
+}
+
+// checkRunsState collapses GitHub's status/conclusion matrix into the one
+// answer an autonomous agent needs: can I proceed, wait, or fix CI first?
+func checkRunsState(checks []github.CheckRun) string {
+	if len(checks) == 0 {
+		return "none"
+	}
+	pending := false
+	for _, c := range checks {
+		if c.Status != "completed" {
+			pending = true
+			continue
+		}
+		switch c.Conclusion {
+		case "failure", "timed_out", "cancelled", "action_required":
+			return "failing"
+		}
+	}
+	if pending {
+		return "pending"
+	}
+	return "passing"
+}
+
+func (s *Service) ghPRChecks(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	r, err := s.ghRepo(ctx, req)
+	if err != nil {
+		return errResult(err)
+	}
+	num := req.GetInt("number", 0)
+	if num < 1 {
+		return mcp.NewToolResultError("number required"), nil
+	}
+	cli, err := s.ghClient(ctx, r)
+	if err != nil {
+		return errResult(err)
+	}
+	pr, err := cli.GetPR(ctx, r.InstallationID, r.Owner, r.Name, num)
+	if err != nil {
+		return errResult(err)
+	}
+	checks, err := cli.ListCheckRuns(ctx, r.InstallationID, r.Owner, r.Name, pr.Head.SHA)
+	if err != nil {
+		return errResult(err)
+	}
+	outChecks := make([]gin.H, 0, len(checks))
+	counts := gin.H{"total": len(checks), "passing": 0, "pending": 0, "failing": 0}
+	for _, ch := range checks {
+		state := "passing"
+		if ch.Status != "completed" {
+			state = "pending"
+		} else {
+			switch ch.Conclusion {
+			case "failure", "timed_out", "cancelled", "action_required":
+				state = "failing"
+			}
+		}
+		counts[state] = counts[state].(int) + 1
+		outChecks = append(outChecks, gin.H{
+			"name": ch.Name, "status": ch.Status, "conclusion": ch.Conclusion,
+			"state": state, "url": ch.HTMLURL,
+		})
+	}
+	return jsonResult(gin.H{
+		"number": pr.Number, "repo": r.Owner + "/" + r.Name,
+		"head_sha": pr.Head.SHA, "head": pr.Head.Ref,
+		"state": checkRunsState(checks), "counts": counts, "checks": outChecks,
+	})
 }
 
 // ghRepoWrite is ghRepo with the write scope — all GitHub mutations ride it.
@@ -3490,7 +3824,7 @@ func (s *Service) ghCreateIssue(ctx context.Context, req mcp.CallToolRequest) (*
 	if title == "" {
 		return mcp.NewToolResultError("title required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3521,7 +3855,7 @@ func (s *Service) ghCreatePR(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		return mcp.NewToolResultError("head and title required"), nil
 	}
 	base := req.GetString("base", r.DefaultBranch)
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3551,7 +3885,7 @@ func (s *Service) ghComment(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if num < 1 || body == "" {
 		return mcp.NewToolResultError("number and body required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3581,7 +3915,7 @@ func (s *Service) ghReviewPR(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	default:
 		return mcp.NewToolResultError("event must be APPROVE | REQUEST_CHANGES | COMMENT"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3601,7 +3935,7 @@ func (s *Service) ghSetPRState(ctx context.Context, req mcp.CallToolRequest) (*m
 	if num < 1 || (state != "open" && state != "closed") {
 		return mcp.NewToolResultError("number required; state must be open|closed"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3629,7 +3963,7 @@ func (s *Service) ghMergePR(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if num < 1 {
 		return mcp.NewToolResultError("number required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3648,7 +3982,7 @@ func (s *Service) ghCIRuns(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return errResult(err)
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3678,7 +4012,7 @@ func (s *Service) ghRerun(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if runID < 1 {
 		return mcp.NewToolResultError("run_id required"), nil
 	}
-	cli, err := s.ghClient(ctx)
+	cli, err := s.ghClient(ctx, r)
 	if err != nil {
 		return errResult(err)
 	}
@@ -3757,6 +4091,72 @@ func (s *Service) todoAdd(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	return jsonResult(gin.H{"id": row.ID.String(), "done": row.Done, "content": row.Content, "status": row.Status})
 }
 
+func (s *Service) journalList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	pid, err := uuidArg(req, "project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := s.scope(ctx, pid, "project:read"); err != nil {
+		return errResult(err)
+	}
+	if s.Journal == nil {
+		return errResult(errors.New("work journal unavailable"))
+	}
+	limit := clampInt(int(req.GetFloat("limit", 50)), 1, 200)
+	granted, err := s.q.AgentScopeForProject(ctx, db.AgentScopeForProjectParams{
+		ProjectID: pid, AgentID: agent(ctx).ID,
+	})
+	if err != nil {
+		return errResult(errors.New("no grant for this project"))
+	}
+	kinds := make([]string, 0, 6)
+	if hasScope(granted, "message:read") {
+		kinds = append(kinds, journal.KindNote, journal.KindWorkStarted, journal.KindWorkFinished)
+	}
+	if hasScope(granted, "review:read") {
+		kinds = append(kinds, journal.KindReviewSubmitted, journal.KindReviewResolved)
+	}
+	if hasScope(granted, "issue:read") {
+		kinds = append(kinds, journal.KindTodoDone)
+	}
+	rows, err := s.Journal.ListKinds(ctx, pid, kinds, limit)
+	if err != nil {
+		return errResult(err)
+	}
+	hidden, err := s.Journal.CountExcludingKinds(ctx, pid, kinds)
+	if err != nil {
+		return errResult(err)
+	}
+	out := make([]gin.H, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, journal.EntryJSON(row))
+	}
+	return jsonResult(gin.H{"entries": out, "hidden": hidden})
+}
+
+func (s *Service) journalAdd(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	pid, err := uuidArg(req, "project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := s.scope(ctx, pid, "message:write"); err != nil {
+		return errResult(err)
+	}
+	if s.Journal == nil {
+		return errResult(errors.New("work journal unavailable"))
+	}
+	body := strings.TrimSpace(req.GetString("body", ""))
+	if body == "" || len([]rune(body)) > 1000 {
+		return mcp.NewToolResultError("body is required (max 1000 chars)"), nil
+	}
+	row, err := s.Journal.Append(ctx, pid, journal.KindNote, body,
+		journal.AgentActor(agent(ctx).ID, agent(ctx).Name))
+	if err != nil {
+		return errResult(err)
+	}
+	return jsonResult(gin.H{"entry": journal.EntryJSON(row)})
+}
+
 // todoProject resolves todo_id -> project row for the scope check.
 func (s *Service) todoProject(ctx context.Context, req mcp.CallToolRequest) (pgtype.UUID, db.AgentTodo, error) {
 	tid, err := uuidArg(req, "todo_id")
@@ -3808,6 +4208,9 @@ func (s *Service) todoUpdate(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		return errResult(err)
 	}
 	s.publishPID(pid, "todo.changed", nil)
+	if t.Status != "done" && row.Status == "done" {
+		s.appendJournal(ctx, pid, journal.KindTodoDone, "Completed todo: "+row.Content)
+	}
 	return jsonResult(gin.H{"id": row.ID.String(), "done": row.Done, "content": row.Content, "status": row.Status})
 }
 
@@ -3901,6 +4304,14 @@ func (s *Service) todoSync(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		status := pgtype.Text{String: it.status, Valid: true}
 		pos := pgtype.Int4{Int32: int32(i), Valid: true}
 		var row db.AgentTodo
+		// New mirrored rows are state import, not evidence the work finished
+		// just now — journal only rows that transition non-done -> done.
+		priorStatus := "done"
+		if it.id.Valid {
+			if cur, ok := byID[it.id.Bytes]; ok {
+				priorStatus = cur.Status
+			}
+		}
 		if it.id.Valid {
 			if cur, ok := byID[it.id.Bytes]; ok {
 				row, err = s.q.UpdateTodo(ctx, db.UpdateTodoParams{
@@ -3935,6 +4346,9 @@ func (s *Service) todoSync(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			row, _ = s.q.UpdateTodo(ctx, db.UpdateTodoParams{ID: row.ID, Position: pos})
 			seen[row.ID.Bytes] = true
 		}
+		if priorStatus != "done" && row.Status == "done" {
+			s.appendJournal(ctx, pid, journal.KindTodoDone, "Completed todo: "+row.Content)
+		}
 		out = append(out, gin.H{"id": row.ID.String(), "content": row.Content, "status": row.Status})
 	}
 	for _, t := range existing {
@@ -3954,6 +4368,18 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// appendJournal records an agent-authored milestone without letting a
+// journal write failure invalidate the work that just succeeded.
+func (s *Service) appendJournal(ctx context.Context, pid pgtype.UUID, kind, body string) {
+	if s.Journal == nil {
+		return
+	}
+	if _, err := s.Journal.Append(ctx, pid, kind, journal.Clip(body, 1000),
+		journal.AgentActor(agent(ctx).ID, agent(ctx).Name)); err != nil {
+		s.log.Warn("work journal append", zap.Error(err))
+	}
 }
 
 // publish resolves a conversation's project before emitting — a wrong
@@ -4146,6 +4572,7 @@ func (s *Service) submitReview(ctx context.Context, req mcp.CallToolRequest) (*m
 	s.publishPID(pid, "review.created", map[string]any{
 		"review_id": row.ID.String(), "title": row.Title, "agent": agent(ctx).Name,
 	})
+	s.appendJournal(ctx, pid, journal.KindReviewSubmitted, "Submitted review: "+row.Title)
 	if s.Push != nil {
 		s.Push.NotifyProject(pid, push.Payload{
 			Title: "Review requested by " + agent(ctx).Name,
@@ -4696,6 +5123,7 @@ func (s *Service) createIdea(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return errResult(err)
 	}
+	ideas.PublishEvent(s.Bus, "idea.created", i)
 	return jsonResult(ideaJSONMCP(i, "", agent(ctx).Name))
 }
 
@@ -4738,6 +5166,7 @@ func (s *Service) updateIdea(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return errResult(err)
 	}
+	ideas.PublishEvent(s.Bus, "idea.updated", updated)
 	return jsonResult(ideaJSONMCP(updated, i.ProjectKey.String, i.AuthorName))
 }
 
@@ -4756,6 +5185,7 @@ func (s *Service) deleteIdea(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err := s.q.DeleteIdea(ctx, id); err != nil {
 		return errResult(err)
 	}
+	ideas.PublishEvent(s.Bus, "idea.deleted", ideas.GetToIdea(i))
 	return jsonResult(gin.H{"deleted": id})
 }
 
@@ -4782,13 +5212,17 @@ func (s *Service) ideaToIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	if desc == "" {
 		desc = i.Summary
 	}
+	projectKey, err := s.projectKey(ctx, i.ProjectID)
+	if err != nil {
+		return errResult(err)
+	}
 	num, err := s.q.NextIssueNumber(ctx, i.ProjectID)
 	if err != nil {
 		return errResult(err)
 	}
 	issue, err := s.q.CreateIssueForAgent(ctx, db.CreateIssueForAgentParams{
 		ProjectID: i.ProjectID, Number: num, Title: title,
-		Description: desc, Priority: "medium",
+		Description: desc, Status: "backlog", Priority: "medium",
 		AgentID: agent(ctx).ID,
 	})
 	if err != nil {
@@ -4797,10 +5231,15 @@ func (s *Service) ideaToIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	_, _ = s.q.CreateIssueConversation(ctx, db.CreateIssueConversationParams{
 		ProjectID: i.ProjectID, IssueID: issue.ID,
 	})
-	_, _ = s.q.UpdateIdea(ctx, db.UpdateIdeaParams{
+	issues.PublishCreated(s.Bus, issue, projectKey)
+	if updated, err := s.q.UpdateIdea(ctx, db.UpdateIdeaParams{
 		ID:     id,
 		Status: pgtype.Text{String: "converted", Valid: true},
-	})
+	}); err == nil {
+		ideas.PublishEvent(s.Bus, "idea.updated", updated)
+	} else {
+		s.log.Warn("mark idea converted", zap.Error(err))
+	}
 	return jsonResult(gin.H{
 		"issue": gin.H{"id": issue.ID, "number": issue.Number},
 	})

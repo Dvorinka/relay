@@ -19,6 +19,7 @@ import (
 	"github.com/Dvorinka/relay/internal/avatars"
 	"github.com/Dvorinka/relay/internal/config"
 	"github.com/Dvorinka/relay/internal/db"
+	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/httpx"
 	"github.com/Dvorinka/relay/internal/storage"
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,8 @@ type Service struct {
 	max     int64
 	limited bool
 	log     *zap.Logger
+	// Bus announces ready uploads as attachment.created. Optional — nil-safe.
+	Bus *events.Hub
 }
 
 func NewService(log *zap.Logger, pool *pgxpool.Pool, store *storage.Store, cfg config.Config) *Service {
@@ -178,7 +181,17 @@ func (s *Service) handleUpload(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
+	s.publishCreated(row)
 	c.JSON(http.StatusCreated, JSON(row))
+}
+
+func (s *Service) publishCreated(row db.Attachment) {
+	if s.Bus == nil {
+		return
+	}
+	pid, _ := uuid.FromBytes(row.ProjectID.Bytes[:])
+	s.Bus.Publish(events.Event{Type: "attachment.created", ProjectID: pid,
+		Data: map[string]any{"attachment": JSON(row)}})
 }
 
 func (s *Service) handleURL(c *gin.Context) {

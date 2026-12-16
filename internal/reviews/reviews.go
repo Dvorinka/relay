@@ -6,8 +6,10 @@
 package reviews
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +23,9 @@ import (
 	"github.com/Dvorinka/relay/internal/auth"
 	"github.com/Dvorinka/relay/internal/db"
 	"github.com/Dvorinka/relay/internal/events"
+	relaygithub "github.com/Dvorinka/relay/internal/github"
 	"github.com/Dvorinka/relay/internal/httpx"
+	"github.com/Dvorinka/relay/internal/journal"
 )
 
 const ctxProject = "relay.review_project"
@@ -41,6 +45,11 @@ type Service struct {
 	log *zap.Logger
 	// Bus publishes domain events for SSE subscribers. Optional.
 	Bus *events.Hub
+	// GH mirrors human verdicts back to a linked pull request. Optional:
+	// self-hosted installs without GitHub keep the Relay-only flow.
+	GH *relaygithub.Service
+	// Journal receives durable verdict entries. Optional.
+	Journal *journal.Service
 }
 
 func NewService(log *zap.Logger, pool *pgxpool.Pool) *Service {
@@ -275,12 +284,116 @@ func (s *Service) handleRespond(c *gin.Context) {
 	s.log.Info("review answered",
 		zap.String("review", r.ID.String()), zap.String("status", req.Status))
 	s.publish(r.ProjectID, "review.responded", map[string]any{"review_id": r.ID.String(), "status": req.Status})
+	if s.Journal != nil {
+		verb := "Review approved"
+		if req.Status == StatusChangesRequested {
+			verb = "Changes requested"
+		}
+		entry := verb + ": " + r.Title
+		if note := strings.TrimSpace(req.Response); note != "" {
+			entry += "; " + note
+		}
+		if _, err := s.Journal.Append(c.Request.Context(), r.ProjectID, journal.KindReviewResolved,
+			journal.Clip(entry, 1000), journal.UserActor(auth.CurrentUser(c))); err != nil {
+			s.log.Warn("work journal append", zap.Error(err))
+		}
+	}
+	if s.GH != nil {
+		go s.mirrorVerdictToGitHub(r, req.Status, strings.TrimSpace(req.Response), auth.CurrentUser(c))
+	}
 	fresh, err := s.q.GetReview(c.Request.Context(), row.ID)
 	if err != nil {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"review": reviewJSON(fresh)})
+}
+
+type reviewLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+// linkedPRFromLinks finds the first GitHub pull-request link in a review and
+// matches it against repositories linked to the project. Labels are ignored —
+// the URL is the durable identifier.
+func linkedPRFromLinks(raw []byte, repos []db.Repository) (db.Repository, int, bool) {
+	var links []reviewLink
+	if err := json.Unmarshal(raw, &links); err != nil {
+		return db.Repository{}, 0, false
+	}
+	for _, link := range links {
+		u, err := url.Parse(strings.TrimSpace(link.URL))
+		if err != nil || u == nil {
+			continue
+		}
+		host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
+		if host != "github.com" {
+			continue
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) != 4 || parts[2] != "pull" {
+			continue
+		}
+		number, err := strconv.Atoi(parts[3])
+		if err != nil || number < 1 {
+			continue
+		}
+		for _, repo := range repos {
+			if strings.EqualFold(repo.Owner, parts[0]) && strings.EqualFold(repo.Name, parts[1]) {
+				return repo, number, true
+			}
+		}
+	}
+	return db.Repository{}, 0, false
+}
+
+// mirrorVerdictToGitHub closes the review loop in the other direction: a
+// human answer in Relay becomes a GitHub PR review, so the agent's CI/merge
+// automation can act on it without re-implementing Relay's auth. The app may
+// be unable to approve its own PRs; that case degrades to an explicit PR
+// comment rather than silently dropping the verdict.
+func (s *Service) mirrorVerdictToGitHub(r db.GetReviewRow, status, response string, responder db.GetUserByIDRow) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	repos, err := s.q.ListProjectRepos(ctx, r.ProjectID)
+	if err != nil || len(repos) == 0 {
+		return
+	}
+	repo, number, ok := linkedPRFromLinks(r.Links, repos)
+	if !ok {
+		return
+	}
+	cli, err := s.GH.Client(ctx)
+	if err != nil {
+		s.log.Debug("github review mirror unavailable", zap.Error(err))
+		return
+	}
+	actor := responder.Name
+	if responder.GithubLogin != "" {
+		actor = "@" + responder.GithubLogin
+	}
+	verdict := "approved"
+	event := "APPROVE"
+	if status == StatusChangesRequested {
+		verdict = "changes requested"
+		event = "REQUEST_CHANGES"
+	}
+	body := "Relay review **" + r.Title + "**: **" + verdict + "** by " + actor + "."
+	if response != "" {
+		body += "\n\n" + response
+	}
+	if err := cli.CreatePRReview(ctx, repo.InstallationID, repo.Owner, repo.Name, number, event, body); err != nil {
+		comment := body + "\n\n_Relay could not submit this as a native GitHub review, so the verdict is mirrored as a comment._"
+		if cerr := cli.CreateIssueComment(ctx, repo.InstallationID, repo.Owner, repo.Name, number, comment); cerr != nil {
+			s.log.Warn("github review mirror failed",
+				zap.String("review", r.ID.String()), zap.Int("pr", number),
+				zap.Error(err), zap.NamedError("comment_error", cerr))
+		}
+		return
+	}
+	s.log.Info("github review mirrored",
+		zap.String("review", r.ID.String()), zap.Int("pr", number), zap.String("event", event))
 }
 
 func (s *Service) publish(projectID pgtype.UUID, typ string, data map[string]any) {

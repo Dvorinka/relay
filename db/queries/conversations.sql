@@ -107,8 +107,9 @@ limit 100;
 
 -- name: CreateChannel :one
 -- named side conversation inside a project; name is unique per project
-insert into conversations (project_id, kind, title, created_by_user)
-values (sqlc.arg(project_id), 'channel', sqlc.arg(title), sqlc.narg(created_by_user))
+insert into conversations (project_id, kind, title, created_by_user, created_by_agent)
+values (sqlc.arg(project_id), 'channel', sqlc.arg(title),
+        sqlc.narg(created_by_user), sqlc.narg(created_by_agent))
 on conflict (project_id, lower(title)) where kind = 'channel' do nothing
 returning *;
 
@@ -603,3 +604,11 @@ where id = sqlc.arg(id)
 update messages
 set tags = array_remove(tags, sqlc.arg(tag)::text)
 where id = sqlc.arg(id);
+
+-- name: SetChannelDefaultAgent :one
+-- the channel's routing owner; null clears it. Assignment is a wake
+-- preference only — publish-time scope checks still decide delivery.
+update conversations
+set default_agent_id = sqlc.narg(default_agent_id)
+where id = sqlc.arg(id) and kind = 'channel'
+returning *;

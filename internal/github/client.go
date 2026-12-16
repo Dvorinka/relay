@@ -14,16 +14,35 @@ import (
 	"time"
 )
 
-// apiBase is a var (not const) so tests can point the client at httptest.
-var apiBase = "https://api.github.com"
+const defaultAPIBase = "https://api.github.com"
+
+// apiBase is replaceable so tests can point the client at httptest. Boot
+// reconciliation outlives individual tests, so even the test seam must be
+// race-safe.
+var (
+	apiBaseMu sync.RWMutex
+	apiBase   = defaultAPIBase
+)
+
+func apiBaseURL() string {
+	apiBaseMu.RLock()
+	defer apiBaseMu.RUnlock()
+	return apiBase
+}
 
 // SetAPIBaseForTest redirects every REST call to a stub server and returns
-// a restore func. The var itself serves same-package tests; this seam is
-// for e2e tests in other packages (internal/server).
+// a restore func. This seam is for e2e tests in other packages
+// (internal/server) as well as same-package client tests.
 func SetAPIBaseForTest(u string) func() {
+	apiBaseMu.Lock()
 	old := apiBase
 	apiBase = u
-	return func() { apiBase = old }
+	apiBaseMu.Unlock()
+	return func() {
+		apiBaseMu.Lock()
+		apiBase = old
+		apiBaseMu.Unlock()
+	}
 }
 
 // Client talks to api.github.com. It carries the app's private key so it
@@ -43,6 +62,64 @@ type installToken struct {
 	value  string
 	expiry time.Time
 }
+
+// Provider is the source-control client surface behind a linked repository.
+// GitHub is the reference implementation; GitLab/Bitbucket can be added later
+// without changing any call site — a repo's provider column selects which
+// concrete client handles its issue/PR mirror, dev panel and actions surface.
+type Provider interface {
+	// repos
+	ListViewerRepos(ctx context.Context) ([]Repo, error)
+	ListInstallationRepos(ctx context.Context, installID int64) ([]Repo, error)
+
+	// issues
+	ListIssuesAll(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error)
+	ListIssues(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error)
+	ListIssuesWithState(ctx context.Context, installID int64, owner, repo, state string) ([]GHIssue, error)
+	ListIssuesRecently(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error)
+	GetIssue(ctx context.Context, installID int64, owner, repo string, number int) (*GHIssue, error)
+	CreateIssue(ctx context.Context, installID int64, owner, repo, title, body string) (*GHIssue, error)
+	SetIssueState(ctx context.Context, installID int64, owner, repo string, number int, state string) error
+	UpdateIssue(ctx context.Context, installID int64, owner, repo string, number int, patch IssuePatch) (*GHIssue, error)
+	CreateIssueComment(ctx context.Context, installID int64, owner, repo string, number int, body string) error
+	ListIssueComments(ctx context.Context, installID int64, owner, repo string, number int) ([]GHIssueComment, error)
+
+	// pull requests
+	ListPRs(ctx context.Context, installID int64, owner, repo string) ([]PR, error)
+	ListPRsWithState(ctx context.Context, installID int64, owner, repo, state string) ([]PR, error)
+	ListPRsAll(ctx context.Context, installID int64, owner, repo string) ([]PR, error)
+	ListPRsRecently(ctx context.Context, installID int64, owner, repo string) ([]PR, error)
+	GetPR(ctx context.Context, installID int64, owner, repo string, number int) (*PR, error)
+	CreatePR(ctx context.Context, installID int64, owner, repo, head, base, title, body string, draft bool) (*PR, error)
+	SetPRState(ctx context.Context, installID int64, owner, repo string, number int, state string) (*PR, error)
+	MergePR(ctx context.Context, installID int64, owner, repo string, number int, method, commitTitle, commitMessage string) (*MergeResult, error)
+	CreatePRReview(ctx context.Context, installID int64, owner, repo string, number int, event, body string) error
+	ListPRReviews(ctx context.Context, installID int64, owner, repo string, number int) ([]PRReview, error)
+	ListPRFiles(ctx context.Context, installID int64, owner, repo string, number int) ([]PRFile, error)
+	ListPRCommits(ctx context.Context, installID int64, owner, repo string, number int) ([]Commit, error)
+	ListPRCommentCounts(ctx context.Context, installID int64, owner, repo, state string) (map[int]int, error)
+
+	// CI / repo surface
+	ListCheckRuns(ctx context.Context, installID int64, owner, repo, sha string) ([]CheckRun, error)
+	ListBranches(ctx context.Context, installID int64, owner, repo string) ([]Branch, error)
+	ListCommits(ctx context.Context, installID int64, owner, repo, branch string) ([]Commit, error)
+	ListCommitsPaged(ctx context.Context, installID int64, owner, repo, branch string, perPage int) ([]Commit, error)
+	GetCommit(ctx context.Context, installID int64, owner, repo, sha string) (*CommitDetail, error)
+	RepoTree(ctx context.Context, installID int64, owner, repo, branch string) ([]TreeEntry, bool, error)
+	RepoFile(ctx context.Context, installID int64, owner, repo, path, branch string) (string, int64, error)
+	ListWorkflowRuns(ctx context.Context, installID int64, owner, repo string, perPage int) ([]WorkflowRun, error)
+	RerunWorkflowRun(ctx context.Context, installID int64, owner, repo string, runID int64) error
+
+	// labels / assignees / repo metadata
+	ListRepoLabels(ctx context.Context, installID int64, owner, repo string) ([]RepoLabel, error)
+	CreateRepoLabel(ctx context.Context, installID int64, owner, repo, name, color, description string) (*RepoLabel, error)
+	ListRepoAssignees(ctx context.Context, installID int64, owner, repo string) ([]GHUser, error)
+
+	IsPAT() bool
+}
+
+// compile-time check that GitHub's client satisfies the provider interface.
+var _ Provider = (*Client)(nil)
 
 func NewClient(appID int64, privateKey []byte) *Client {
 	return &Client{
@@ -96,7 +173,7 @@ func (c *Client) installationToken(ctx context.Context, installID int64) (string
 		ExpiresAt time.Time `json:"expires_at"`
 	}
 	err = c.do(ctx, "POST",
-		fmt.Sprintf("%s/app/installations/%d/access_tokens", apiBase, installID),
+		fmt.Sprintf("%s/app/installations/%d/access_tokens", apiBaseURL(), installID),
 		jwt, nil, &out)
 	if err != nil {
 		return "", err
@@ -303,7 +380,7 @@ func (c *Client) IsPAT() bool { return c.pat != "" }
 func (c *Client) ListViewerRepos(ctx context.Context) ([]Repo, error) {
 	var out []Repo
 	err := c.do(ctx, "GET",
-		apiBase+"/user/repos?per_page=100&sort=pushed&affiliation=owner",
+		apiBaseURL()+"/user/repos?per_page=100&sort=pushed&affiliation=owner",
 		c.pat, nil, &out)
 	return out, err
 }
@@ -316,7 +393,7 @@ func (c *Client) ListInstallationRepos(ctx context.Context, installID int64) ([]
 	var out struct {
 		Repositories []Repo `json:"repositories"`
 	}
-	err = c.do(ctx, "GET", apiBase+"/installation/repositories?per_page=100", tok, nil, &out)
+	err = c.do(ctx, "GET", apiBaseURL()+"/installation/repositories?per_page=100", tok, nil, &out)
 	return out.Repositories, err
 }
 
@@ -369,7 +446,7 @@ func (c *Client) ListIssuesAll(ctx context.Context, installID int64, owner, repo
 		return nil, err
 	}
 	var out []GHIssue
-	url := fmt.Sprintf("%s/repos/%s/%s/issues?state=all", apiBase, owner, repo)
+	url := fmt.Sprintf("%s/repos/%s/%s/issues?state=all", apiBaseURL(), owner, repo)
 	err = c.listPaged(ctx, tok, url, func(dec *json.Decoder) error {
 		var i GHIssue
 		if err := dec.Decode(&i); err != nil {
@@ -401,7 +478,7 @@ func (c *Client) ListIssuesWithState(ctx context.Context, installID int64, owner
 	}
 	var out []GHIssue
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/issues?state=%s&per_page=50", apiBase, owner, repo, state),
+		fmt.Sprintf("%s/repos/%s/%s/issues?state=%s&per_page=50", apiBaseURL(), owner, repo, state),
 		tok, nil, &out)
 	if err != nil {
 		return nil, err
@@ -424,7 +501,7 @@ func (c *Client) CreateIssue(ctx context.Context, installID int64, owner, repo, 
 	payload, _ := json.Marshal(map[string]string{"title": title, "body": body})
 	var out GHIssue
 	err = c.do(ctx, "POST",
-		fmt.Sprintf("%s/repos/%s/%s/issues", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/issues", apiBaseURL(), owner, repo),
 		tok, bytes.NewReader(payload), &out)
 	return &out, err
 }
@@ -437,7 +514,7 @@ func (c *Client) SetIssueState(ctx context.Context, installID int64, owner, repo
 	}
 	payload, _ := json.Marshal(map[string]string{"state": state})
 	return c.do(ctx, "PATCH",
-		fmt.Sprintf("%s/repos/%s/%s/issues/%d", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/issues/%d", apiBaseURL(), owner, repo, number),
 		tok, bytes.NewReader(payload), nil)
 }
 
@@ -448,7 +525,7 @@ func (c *Client) GetIssue(ctx context.Context, installID int64, owner, repo stri
 	}
 	var out GHIssue
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/issues/%d", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/issues/%d", apiBaseURL(), owner, repo, number),
 		tok, nil, &out)
 	return &out, err
 }
@@ -471,7 +548,7 @@ func (c *Client) ListPRsWithState(ctx context.Context, installID int64, owner, r
 	}
 	var out []PR
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/pulls?state=%s&per_page=50", apiBase, owner, repo, state),
+		fmt.Sprintf("%s/repos/%s/%s/pulls?state=%s&per_page=50", apiBaseURL(), owner, repo, state),
 		tok, nil, &out)
 	return out, err
 }
@@ -486,7 +563,7 @@ func (c *Client) ListIssuesRecently(ctx context.Context, installID int64, owner,
 	}
 	var out []GHIssue
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/issues?state=all&sort=updated&direction=desc&per_page=50", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/issues?state=all&sort=updated&direction=desc&per_page=50", apiBaseURL(), owner, repo),
 		tok, nil, &out)
 	if err != nil {
 		return nil, err
@@ -509,7 +586,7 @@ func (c *Client) ListPRsRecently(ctx context.Context, installID int64, owner, re
 	}
 	var out []PR
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/pulls?state=all&sort=updated&direction=desc&per_page=50", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/pulls?state=all&sort=updated&direction=desc&per_page=50", apiBaseURL(), owner, repo),
 		tok, nil, &out)
 	return out, err
 }
@@ -521,7 +598,7 @@ func (c *Client) ListPRsAll(ctx context.Context, installID int64, owner, repo st
 		return nil, err
 	}
 	var out []PR
-	url := fmt.Sprintf("%s/repos/%s/%s/pulls?state=all", apiBase, owner, repo)
+	url := fmt.Sprintf("%s/repos/%s/%s/pulls?state=all", apiBaseURL(), owner, repo)
 	err = c.listPaged(ctx, tok, url, func(dec *json.Decoder) error {
 		var pr PR
 		if err := dec.Decode(&pr); err != nil {
@@ -540,7 +617,7 @@ func (c *Client) GetPR(ctx context.Context, installID int64, owner, repo string,
 	}
 	var out PR
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d", apiBaseURL(), owner, repo, number),
 		tok, nil, &out)
 	return &out, err
 }
@@ -554,7 +631,7 @@ func (c *Client) ListPRFiles(ctx context.Context, installID int64, owner, repo s
 	}
 	var out []PRFile
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/files?per_page=100", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/files?per_page=100", apiBaseURL(), owner, repo, number),
 		tok, nil, &out)
 	return out, err
 }
@@ -567,7 +644,7 @@ func (c *Client) ListPRCommits(ctx context.Context, installID int64, owner, repo
 	}
 	var out []Commit
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/commits?per_page=100", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/commits?per_page=100", apiBaseURL(), owner, repo, number),
 		tok, nil, &out)
 	return out, err
 }
@@ -583,7 +660,7 @@ func (c *Client) ListCheckRuns(ctx context.Context, installID int64, owner, repo
 		CheckRuns []CheckRun `json:"check_runs"`
 	}
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/commits/%s/check-runs?per_page=100", apiBase, owner, repo, sha),
+		fmt.Sprintf("%s/repos/%s/%s/commits/%s/check-runs?per_page=100", apiBaseURL(), owner, repo, sha),
 		tok, nil, &out)
 	return out.CheckRuns, err
 }
@@ -610,7 +687,7 @@ func (c *Client) MergePR(ctx context.Context, installID int64, owner, repo strin
 	})
 	var out MergeResult
 	err = c.do(ctx, "PUT",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/merge", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/merge", apiBaseURL(), owner, repo, number),
 		tok, bytes.NewReader(payload), &out)
 	return &out, err
 }
@@ -623,7 +700,7 @@ func (c *Client) ListBranches(ctx context.Context, installID int64, owner, repo 
 	}
 	var out []Branch
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/branches?per_page=100", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/branches?per_page=100", apiBaseURL(), owner, repo),
 		tok, nil, &out)
 	return out, err
 }
@@ -640,7 +717,7 @@ func (c *Client) ListCommitsPaged(ctx context.Context, installID int64, owner, r
 	}
 	var out []Commit
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/commits?sha=%s&per_page=%d", apiBase, owner, repo, branch, perPage),
+		fmt.Sprintf("%s/repos/%s/%s/commits?sha=%s&per_page=%d", apiBaseURL(), owner, repo, branch, perPage),
 		tok, nil, &out)
 	return out, err
 }
@@ -654,7 +731,7 @@ func (c *Client) GetCommit(ctx context.Context, installID int64, owner, repo, sh
 	}
 	var out CommitDetail
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/commits/%s", apiBase, owner, repo, sha),
+		fmt.Sprintf("%s/repos/%s/%s/commits/%s", apiBaseURL(), owner, repo, sha),
 		tok, nil, &out)
 	return &out, err
 }
@@ -666,7 +743,7 @@ func (c *Client) ListCommits(ctx context.Context, installID int64, owner, repo, 
 	}
 	var out []Commit
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/commits?sha=%s&per_page=15", apiBase, owner, repo, branch),
+		fmt.Sprintf("%s/repos/%s/%s/commits?sha=%s&per_page=15", apiBaseURL(), owner, repo, branch),
 		tok, nil, &out)
 	return out, err
 }
@@ -689,7 +766,7 @@ func (c *Client) RepoTree(ctx context.Context, installID int64, owner, repo, bra
 		Truncated bool        `json:"truncated"`
 	}
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/git/trees/%s?recursive=1", apiBase, owner, repo, url.PathEscape(branch)),
+		fmt.Sprintf("%s/repos/%s/%s/git/trees/%s?recursive=1", apiBaseURL(), owner, repo, url.PathEscape(branch)),
 		tok, nil, &out)
 	return out.Tree, out.Truncated, err
 }
@@ -706,7 +783,7 @@ func (c *Client) RepoFile(ctx context.Context, installID int64, owner, repo, pat
 		Size     int64  `json:"size"`
 	}
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", apiBase, owner, repo,
+		fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s", apiBaseURL(), owner, repo,
 			url.PathEscape(path), url.QueryEscape(branch)),
 		tok, nil, &out)
 	if err != nil {
@@ -741,7 +818,7 @@ func (c *Client) SetPRState(ctx context.Context, installID int64, owner, repo st
 	payload, _ := json.Marshal(map[string]string{"state": state})
 	var out PR
 	err = c.do(ctx, "PATCH",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d", apiBaseURL(), owner, repo, number),
 		tok, bytes.NewReader(payload), &out)
 	return &out, err
 }
@@ -759,7 +836,7 @@ func (c *Client) CreatePRReview(ctx context.Context, installID int64, owner, rep
 		ID int64 `json:"id"`
 	}
 	err = c.do(ctx, "POST",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews", apiBaseURL(), owner, repo, number),
 		tok, bytes.NewReader(payload), &out)
 	return err
 }
@@ -796,7 +873,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, installID int64, owner, r
 		WorkflowRuns []WorkflowRun `json:"workflow_runs"`
 	}
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/actions/runs?per_page=%d", apiBase, owner, repo, perPage),
+		fmt.Sprintf("%s/repos/%s/%s/actions/runs?per_page=%d", apiBaseURL(), owner, repo, perPage),
 		tok, nil, &out)
 	return out.WorkflowRuns, err
 }
@@ -809,7 +886,7 @@ func (c *Client) RerunWorkflowRun(ctx context.Context, installID int64, owner, r
 		return err
 	}
 	return c.do(ctx, "POST",
-		fmt.Sprintf("%s/repos/%s/%s/actions/runs/%d/rerun", apiBase, owner, repo, runID),
+		fmt.Sprintf("%s/repos/%s/%s/actions/runs/%d/rerun", apiBaseURL(), owner, repo, runID),
 		tok, nil, nil)
 }
 
@@ -822,7 +899,7 @@ func (c *Client) CreateIssueComment(ctx context.Context, installID int64, owner,
 	}
 	payload, _ := json.Marshal(map[string]string{"body": body})
 	return c.do(ctx, "POST",
-		fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", apiBaseURL(), owner, repo, number),
 		tok, bytes.NewReader(payload), nil)
 }
 
@@ -846,7 +923,7 @@ func (c *Client) UpdateIssue(ctx context.Context, installID int64, owner, repo s
 	payload, _ := json.Marshal(patch)
 	var out GHIssue
 	err = c.do(ctx, "PATCH",
-		fmt.Sprintf("%s/repos/%s/%s/issues/%d", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/issues/%d", apiBaseURL(), owner, repo, number),
 		tok, bytes.NewReader(payload), &out)
 	return &out, err
 }
@@ -867,7 +944,7 @@ func (c *Client) ListRepoLabels(ctx context.Context, installID int64, owner, rep
 	}
 	var out []RepoLabel
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/labels?per_page=100", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/labels?per_page=100", apiBaseURL(), owner, repo),
 		tok, nil, &out)
 	return out, err
 }
@@ -884,7 +961,7 @@ func (c *Client) CreateRepoLabel(ctx context.Context, installID int64, owner, re
 	})
 	var out RepoLabel
 	err = c.do(ctx, "POST",
-		fmt.Sprintf("%s/repos/%s/%s/labels", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/labels", apiBaseURL(), owner, repo),
 		tok, bytes.NewReader(payload), &out)
 	return &out, err
 }
@@ -905,7 +982,7 @@ func (c *Client) ListRepoAssignees(ctx context.Context, installID int64, owner, 
 	}
 	var out []GHUser
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/assignees?per_page=100", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/assignees?per_page=100", apiBaseURL(), owner, repo),
 		tok, nil, &out)
 	return out, err
 }
@@ -930,7 +1007,7 @@ func (c *Client) ListPRReviews(ctx context.Context, installID int64, owner, repo
 	}
 	var out []PRReview
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews?per_page=100", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews?per_page=100", apiBaseURL(), owner, repo, number),
 		tok, nil, &out)
 	return out, err
 }
@@ -945,7 +1022,7 @@ func (c *Client) ListPRCommentCounts(ctx context.Context, installID int64, owner
 		return nil, err
 	}
 	out := map[int]int{}
-	u := fmt.Sprintf("%s/repos/%s/%s/issues?state=%s", apiBase, owner, repo, url.QueryEscape(state))
+	u := fmt.Sprintf("%s/repos/%s/%s/issues?state=%s", apiBaseURL(), owner, repo, url.QueryEscape(state))
 	err = c.listPaged(ctx, tok, u, func(dec *json.Decoder) error {
 		var i GHIssue
 		if err := dec.Decode(&i); err != nil {
@@ -968,7 +1045,7 @@ func (c *Client) ListIssueComments(ctx context.Context, installID int64, owner, 
 	}
 	var out []GHIssueComment
 	err = c.do(ctx, "GET",
-		fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments?per_page=100", apiBase, owner, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments?per_page=100", apiBaseURL(), owner, repo, number),
 		tok, nil, &out)
 	return out, err
 }
@@ -984,7 +1061,7 @@ func (c *Client) CreatePR(ctx context.Context, installID int64, owner, repo, hea
 	})
 	var out PR
 	err = c.do(ctx, "POST",
-		fmt.Sprintf("%s/repos/%s/%s/pulls", apiBase, owner, repo),
+		fmt.Sprintf("%s/repos/%s/%s/pulls", apiBaseURL(), owner, repo),
 		tok, bytes.NewReader(payload), &out)
 	return &out, err
 }

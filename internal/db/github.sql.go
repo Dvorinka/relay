@@ -15,28 +15,29 @@ const createGitHubIssue = `-- name: CreateGitHubIssue :one
 insert into issues (project_id, number, title, description, status, priority,
                     github_node_id, github_repo_id, github_number, origin,
                     github_kind, github_state, github_url,
-                    github_author, github_avatar_url)
+                    github_author, github_avatar_url, github_updated_at)
 values ($1, $2, $3, $4,
         $5, 'none', $6, $7, $8, 'github',
         $9, $10, $11,
-        $12, $13)
-returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url
+        $12, $13, $14::timestamptz)
+returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url, github_updated_at
 `
 
 type CreateGitHubIssueParams struct {
-	ProjectID   pgtype.UUID `json:"project_id"`
-	Number      int32       `json:"number"`
-	Title       string      `json:"title"`
-	Description string      `json:"description"`
-	Status      string      `json:"status"`
-	NodeID      pgtype.Text `json:"node_id"`
-	RepoID      pgtype.UUID `json:"repo_id"`
-	GhNumber    pgtype.Int4 `json:"gh_number"`
-	Kind        string      `json:"kind"`
-	GhState     pgtype.Text `json:"gh_state"`
-	GhUrl       pgtype.Text `json:"gh_url"`
-	GhAuthor    pgtype.Text `json:"gh_author"`
-	GhAvatarUrl pgtype.Text `json:"gh_avatar_url"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	Number      int32              `json:"number"`
+	Title       string             `json:"title"`
+	Description string             `json:"description"`
+	Status      string             `json:"status"`
+	NodeID      pgtype.Text        `json:"node_id"`
+	RepoID      pgtype.UUID        `json:"repo_id"`
+	GhNumber    pgtype.Int4        `json:"gh_number"`
+	Kind        string             `json:"kind"`
+	GhState     pgtype.Text        `json:"gh_state"`
+	GhUrl       pgtype.Text        `json:"gh_url"`
+	GhAuthor    pgtype.Text        `json:"gh_author"`
+	GhAvatarUrl pgtype.Text        `json:"gh_avatar_url"`
+	GhUpdatedAt pgtype.Timestamptz `json:"gh_updated_at"`
 }
 
 func (q *Queries) CreateGitHubIssue(ctx context.Context, arg CreateGitHubIssueParams) (Issue, error) {
@@ -54,6 +55,7 @@ func (q *Queries) CreateGitHubIssue(ctx context.Context, arg CreateGitHubIssuePa
 		arg.GhUrl,
 		arg.GhAuthor,
 		arg.GhAvatarUrl,
+		arg.GhUpdatedAt,
 	)
 	var i Issue
 	err := row.Scan(
@@ -78,6 +80,7 @@ func (q *Queries) CreateGitHubIssue(ctx context.Context, arg CreateGitHubIssuePa
 		&i.GithubUrl,
 		&i.GithubAuthor,
 		&i.GithubAvatarUrl,
+		&i.GithubUpdatedAt,
 	)
 	return i, err
 }
@@ -110,7 +113,7 @@ func (q *Queries) DeleteRepoLink(ctx context.Context, id pgtype.UUID) error {
 }
 
 const findIssueByGitHub = `-- name: FindIssueByGitHub :one
-select id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url from issues
+select id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url, github_updated_at from issues
 where github_repo_id = $1 and github_number = $2
 `
 
@@ -144,6 +147,7 @@ func (q *Queries) FindIssueByGitHub(ctx context.Context, arg FindIssueByGitHubPa
 		&i.GithubUrl,
 		&i.GithubAuthor,
 		&i.GithubAvatarUrl,
+		&i.GithubUpdatedAt,
 	)
 	return i, err
 }
@@ -188,7 +192,7 @@ func (q *Queries) GetInstallationByInstallID(ctx context.Context, installationID
 }
 
 const getRepoByFullName = `-- name: GetRepoByFullName :one
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories where installation_id = $1
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories where installation_id = $1
   and owner = $2 and name = $3
 `
 
@@ -210,12 +214,13 @@ func (q *Queries) GetRepoByFullName(ctx context.Context, arg GetRepoByFullNamePa
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
 
 const getRepoByID = `-- name: GetRepoByID :one
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories where id = $1
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories where id = $1
 `
 
 func (q *Queries) GetRepoByID(ctx context.Context, id pgtype.UUID) (Repository, error) {
@@ -230,12 +235,13 @@ func (q *Queries) GetRepoByID(ctx context.Context, id pgtype.UUID) (Repository, 
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
 
 const getRepoForIssue = `-- name: GetRepoForIssue :one
-select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at from repositories r
+select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, r.provider from repositories r
 where r.installation_id = $1
   and r.owner = $2 and r.name = $3
 `
@@ -258,6 +264,7 @@ func (q *Queries) GetRepoForIssue(ctx context.Context, arg GetRepoForIssueParams
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
@@ -274,7 +281,7 @@ func (q *Queries) HasGitHubEvent(ctx context.Context, deliveryID string) (bool, 
 }
 
 const listAllRepos = `-- name: ListAllRepos :many
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories order by owner, name
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories order by owner, name
 `
 
 // every linked repo on the instance — the mirror-reconcile sweep walks them all
@@ -296,6 +303,7 @@ func (q *Queries) ListAllRepos(ctx context.Context) ([]Repository, error) {
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -339,7 +347,7 @@ func (q *Queries) ListInstallationsForWorkspace(ctx context.Context, workspaceID
 }
 
 const listProjectRepos = `-- name: ListProjectRepos :many
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories where project_id = $1 order by owner, name
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories where project_id = $1 order by owner, name
 `
 
 func (q *Queries) ListProjectRepos(ctx context.Context, projectID pgtype.UUID) ([]Repository, error) {
@@ -360,6 +368,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, projectID pgtype.UUID) (
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -372,7 +381,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, projectID pgtype.UUID) (
 }
 
 const listProjectReposForWorkspace = `-- name: ListProjectReposForWorkspace :many
-select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at from repositories r
+select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, r.provider from repositories r
 join projects p on p.id = r.project_id
 where p.workspace_id = $1
 order by r.owner, r.name
@@ -396,6 +405,7 @@ func (q *Queries) ListProjectReposForWorkspace(ctx context.Context, workspaceID 
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -408,7 +418,7 @@ func (q *Queries) ListProjectReposForWorkspace(ctx context.Context, workspaceID 
 }
 
 const listWorkspaceRepoProjects = `-- name: ListWorkspaceRepoProjects :many
-select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, p.name as project_name, p.key as project_key
+select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, r.provider, p.name as project_name, p.key as project_key
 from repositories r
 join projects p on p.id = r.project_id
 where p.workspace_id = $1
@@ -424,6 +434,7 @@ type ListWorkspaceRepoProjectsRow struct {
 	DefaultBranch  string             `json:"default_branch"`
 	LinkedBy       pgtype.UUID        `json:"linked_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Provider       string             `json:"provider"`
 	ProjectName    string             `json:"project_name"`
 	ProjectKey     string             `json:"project_key"`
 }
@@ -448,6 +459,7 @@ func (q *Queries) ListWorkspaceRepoProjects(ctx context.Context, workspaceID pgt
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 			&i.ProjectName,
 			&i.ProjectKey,
 		); err != nil {
@@ -477,6 +489,24 @@ func (q *Queries) RecordGitHubEvent(ctx context.Context, arg RecordGitHubEventPa
 	return err
 }
 
+const touchGitHubIssueSource = `-- name: TouchGitHubIssueSource :exec
+update issues set github_updated_at = $1::timestamptz
+where id = $2
+  and (github_updated_at is null
+       or $1::timestamptz > github_updated_at)
+`
+
+type TouchGitHubIssueSourceParams struct {
+	GhUpdatedAt pgtype.Timestamptz `json:"gh_updated_at"`
+	ID          pgtype.UUID        `json:"id"`
+}
+
+// advance only the source version, not Relay's user-visible updated_at
+func (q *Queries) TouchGitHubIssueSource(ctx context.Context, arg TouchGitHubIssueSourceParams) error {
+	_, err := q.db.Exec(ctx, touchGitHubIssueSource, arg.GhUpdatedAt, arg.ID)
+	return err
+}
+
 const updateGitHubIssue = `-- name: UpdateGitHubIssue :one
 update issues set
     title = coalesce($1::text, title),
@@ -486,20 +516,25 @@ update issues set
     github_url = coalesce($5::text, github_url),
     github_author = coalesce($6::text, github_author),
     github_avatar_url = coalesce($7::text, github_avatar_url),
+    github_updated_at = coalesce($8::timestamptz, github_updated_at),
     updated_at = now()
-where id = $8
-returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url
+where id = $9
+  and ($8::timestamptz is null
+       or github_updated_at is null
+       or $8::timestamptz >= github_updated_at)
+returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url, github_updated_at
 `
 
 type UpdateGitHubIssueParams struct {
-	Title       pgtype.Text `json:"title"`
-	Description pgtype.Text `json:"description"`
-	Status      pgtype.Text `json:"status"`
-	GhState     pgtype.Text `json:"gh_state"`
-	GhUrl       pgtype.Text `json:"gh_url"`
-	GhAuthor    pgtype.Text `json:"gh_author"`
-	GhAvatarUrl pgtype.Text `json:"gh_avatar_url"`
-	ID          pgtype.UUID `json:"id"`
+	Title       pgtype.Text        `json:"title"`
+	Description pgtype.Text        `json:"description"`
+	Status      pgtype.Text        `json:"status"`
+	GhState     pgtype.Text        `json:"gh_state"`
+	GhUrl       pgtype.Text        `json:"gh_url"`
+	GhAuthor    pgtype.Text        `json:"gh_author"`
+	GhAvatarUrl pgtype.Text        `json:"gh_avatar_url"`
+	GhUpdatedAt pgtype.Timestamptz `json:"gh_updated_at"`
+	ID          pgtype.UUID        `json:"id"`
 }
 
 func (q *Queries) UpdateGitHubIssue(ctx context.Context, arg UpdateGitHubIssueParams) (Issue, error) {
@@ -511,6 +546,7 @@ func (q *Queries) UpdateGitHubIssue(ctx context.Context, arg UpdateGitHubIssuePa
 		arg.GhUrl,
 		arg.GhAuthor,
 		arg.GhAvatarUrl,
+		arg.GhUpdatedAt,
 		arg.ID,
 	)
 	var i Issue
@@ -536,6 +572,7 @@ func (q *Queries) UpdateGitHubIssue(ctx context.Context, arg UpdateGitHubIssuePa
 		&i.GithubUrl,
 		&i.GithubAuthor,
 		&i.GithubAvatarUrl,
+		&i.GithubUpdatedAt,
 	)
 	return i, err
 }
@@ -608,11 +645,11 @@ func (q *Queries) UpsertInstallation(ctx context.Context, arg UpsertInstallation
 }
 
 const upsertRepoLink = `-- name: UpsertRepoLink :one
-insert into repositories (project_id, installation_id, owner, name, default_branch, linked_by)
+insert into repositories (project_id, installation_id, owner, name, default_branch, linked_by, provider)
 values ($1, $2, $3, $4,
-        $5, $6)
+        $5, $6, $7)
 on conflict (installation_id, owner, name) do update set project_id = excluded.project_id
-returning id, project_id, installation_id, owner, name, default_branch, linked_by, created_at
+returning id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider
 `
 
 type UpsertRepoLinkParams struct {
@@ -622,6 +659,7 @@ type UpsertRepoLinkParams struct {
 	Name           string      `json:"name"`
 	DefaultBranch  string      `json:"default_branch"`
 	LinkedBy       pgtype.UUID `json:"linked_by"`
+	Provider       string      `json:"provider"`
 }
 
 func (q *Queries) UpsertRepoLink(ctx context.Context, arg UpsertRepoLinkParams) (Repository, error) {
@@ -632,6 +670,7 @@ func (q *Queries) UpsertRepoLink(ctx context.Context, arg UpsertRepoLinkParams) 
 		arg.Name,
 		arg.DefaultBranch,
 		arg.LinkedBy,
+		arg.Provider,
 	)
 	var i Repository
 	err := row.Scan(
@@ -643,6 +682,7 @@ func (q *Queries) UpsertRepoLink(ctx context.Context, arg UpsertRepoLinkParams) 
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }

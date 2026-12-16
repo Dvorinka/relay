@@ -59,6 +59,7 @@ interface LocalThread {
 type ChannelConv = Conversation & {
   name?: string | null;
   agents_blocked?: boolean;
+  default_agent_id?: string | null;
   intake_mode?: "" | "receive" | "chat" | "ops";
   email_alerts?: string[];
 };
@@ -376,6 +377,7 @@ function asChannel(c: Conversation): Channel {
     kind: "channel",
     name: x.name ?? null,
     agents_blocked: !!x.agents_blocked,
+    default_agent_id: x.default_agent_id ?? null,
     intake_mode: mode,
     intake: mode !== "",
     email_alerts: x.email_alerts ?? [],
@@ -564,6 +566,7 @@ const impl = {
       issue_id: null,
       name: n,
       agents_blocked: false,
+      default_agent_id: null,
       intake_mode: "",
       email_alerts: [],
       created_at: now(),
@@ -583,6 +586,7 @@ const impl = {
     input: {
       name?: string;
       agents_blocked?: boolean;
+      default_agent_id?: string;
       intake_mode?: "" | "receive" | "chat" | "ops";
       email_alerts?: string[];
     },
@@ -609,6 +613,9 @@ const impl = {
       c.name = n;
     }
     if (input.agents_blocked != null) c.agents_blocked = input.agents_blocked;
+    if (input.default_agent_id !== undefined) {
+      c.default_agent_id = input.default_agent_id || null;
+    }
     if (input.intake_mode != null) c.intake_mode = input.intake_mode;
     if (input.email_alerts != null) c.email_alerts = input.email_alerts;
     save();
@@ -934,6 +941,7 @@ const impl = {
   listTodos: async (projectId: string) => ({
     todos: db.todos.filter((t) => projectOf(t) === projectId),
   }),
+  listJournal: async () => ({ entries: [] }),
   createTodo: async (
     projectId: string,
     content: string,

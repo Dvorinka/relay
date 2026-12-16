@@ -57,6 +57,7 @@ export function hasUploadBridge(): boolean {
 export function isDesktop(): boolean {
   return (
     window.location.hostname === "wails.localhost" ||
+    window.location.protocol === "wails:" ||
     (window as unknown as { go?: unknown }).go !== undefined
   );
 }
@@ -222,6 +223,36 @@ export async function desktopSetBackground(on: boolean): Promise<void> {
     method: "POST",
   });
   if (!r.ok) throw new Error("could not update background mode");
+}
+
+export type DesktopWindowMode = {
+  fullscreen: boolean;
+  always_on_top: boolean;
+};
+
+export async function desktopWindowMode(): Promise<DesktopWindowMode | null> {
+  try {
+    const r = await fetch("/~desktop-window", { cache: "no-store" });
+    if (!r.ok || !r.headers.get("content-type")?.includes("json")) return null;
+    return (await r.json()) as DesktopWindowMode;
+  } catch {
+    return null;
+  }
+}
+
+export async function desktopSetWindowMode(patch: {
+  fullscreen?: boolean;
+  alwaysOnTop?: boolean;
+}): Promise<void> {
+  const q = new URLSearchParams();
+  if (patch.fullscreen !== undefined) {
+    q.set("fullscreen", patch.fullscreen ? "1" : "0");
+  }
+  if (patch.alwaysOnTop !== undefined) {
+    q.set("always_on_top", patch.alwaysOnTop ? "1" : "0");
+  }
+  const r = await fetch(`/~desktop-window?${q}`, { method: "POST" });
+  if (!r.ok) throw new Error("could not update window mode");
 }
 
 // Real exit — with background mode on every other close path just hides the

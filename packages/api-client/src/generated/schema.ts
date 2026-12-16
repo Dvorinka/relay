@@ -963,8 +963,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Rename a channel, toggle agent access, or set support-intake mode
-         * @description agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake.
+         * Rename a channel, configure agent routing/access, or set support-intake mode
+         * @description agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. default_agent_id routes otherwise-unaddressed channel messages to one agent through a targeted agent.wake event; the agent must already have message:read on the project, and an empty string clears routing. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake.
          */
         patch: operations["updateChannel"];
         trace?: never;
@@ -2029,6 +2029,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{projectId}/journal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Append-only project work journal, newest first
+         * @description Durable milestones written by work_start/work_stop, review submission and verdicts, completed todos, and explicit agent notes. This is the answer to 'what did agents do overnight'.
+         */
+        get: operations["listJournal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{projectId}/reviews": {
         parameters: {
             query?: never;
@@ -2092,11 +2112,12 @@ export interface paths {
          * @description Streams `message.created`, `message.updated`, `message.deleted`,
          *     `message.read`, `reaction.updated`, `issue.created`,
          *     `issue.updated`, `todo.changed`, `conversation.cleared`,
-         *     `thread.updated`, `project.created` and `project.updated` events
-         *     as `data:` JSON frames. `message.read`
+         *     `thread.updated`, `project.created`, `project.updated`,
+         *     `attachment.created`, and `idea.created`/`idea.updated`/`idea.deleted`
+         *     events as `data:` JSON frames. `message.read`
          *     carries `{conversation_id, message_ids, agent}` — an agent's named
          *     read receipt. Events are filtered to projects the caller can
-         *     access. Heartbeat comments every 25s.
+         *     access. Heartbeat data frames every 25s.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -2463,7 +2484,7 @@ export interface paths {
         put?: never;
         /**
          * Public token-secured endpoint — posts a message into the hook's conversation
-         * @description Unauthenticated; the path token is the credential (rlh_...). Rate-limited to 30 posts/minute per token. Beyond {message|text|body}, support-intake fields: "from" attributes an external sender, "subject" heads the message, "key" makes the post a ticket — the first post with a key opens a dedicated sub-chat (a thread rooted at it, never expiring) and later posts with the same key land inside it — "attachments" (base64, max 5) upload via the storage pipeline. The message lands tagged ["webhook", hook-name, "from:…", "key:…"].
+         * @description Unauthenticated; the path token is the credential (rlh_...). Rate-limited to 30 posts/minute per token. Beyond {message|text|body}, support-intake fields: "from" attributes an external sender, "subject" heads the message, "key" makes the post a ticket — the first post with a key opens a dedicated sub-chat (a thread rooted at it, never expiring) and later posts with the same key land inside it — "attachments" (base64, max 5) upload via the storage pipeline. Hooks may carry a payload_map translating nested third-party JSON into these fields; see InboundPayloadMap. The message lands tagged ["webhook", hook-name, "from:…", "key:…"].
          */
         post: operations["inboundHookPost"];
         delete?: never;
@@ -2574,6 +2595,50 @@ export interface paths {
         get: operations["presence"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Online and channel-viewing presence inside one project
+         * @description Online means at least one open /events stream. viewing maps user id to the conversation ids their live tabs currently view in this project. The data is ephemeral, memory-only, project-scoped, and never includes message content.
+         */
+        get: operations["projectPresence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/presence/viewing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Heartbeat or clear the caller's channel-viewing presence
+         * @description viewer_id is a client-generated tab identifier (8-80 chars). Send the current conversation_id at least once every 45 seconds while viewing; send null or an empty string to clear. One user may have several live viewer sessions. State changes fan out as presence.viewing SSE frames carrying only user and conversation ids.
+         */
+        post: operations["setViewingPresence"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3176,6 +3241,11 @@ export interface components {
             /** @description True hides the channel from MCP agents entirely */
             agents_blocked?: boolean;
             /**
+             * Format: uuid
+             * @description Agent woken for otherwise-unaddressed messages in this channel; explicit @agent mentions still win
+             */
+            default_agent_id?: string | null;
+            /**
              * @description Support-intake mode: 'receive' accepts reports; 'chat' also exposes GET /api/hooks/{token}/messages so the platform can pull replies
              * @enum {string}
              */
@@ -3271,7 +3341,7 @@ export interface components {
             created_at: string;
         };
         /** @enum {string} */
-        AgentScope: "project:read" | "message:read" | "message:write" | "attachment:read" | "attachment:write" | "issue:read" | "issue:write" | "review:read" | "review:write" | "file:read" | "brief:read" | "brief:write";
+        AgentScope: "project:read" | "message:read" | "message:write" | "attachment:read" | "attachment:write" | "issue:read" | "issue:write" | "review:read" | "review:write" | "file:read" | "brief:read" | "brief:write" | "channel:write";
         AgentGrant: {
             /** Format: uuid */
             project_id: string;
@@ -3303,6 +3373,28 @@ export interface components {
              * @description Last authenticated MCP call; null means never seen.
              */
             last_seen_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description One immutable entry in the project's append-only work journal. Actor name/kind are snapshots so history survives account deletion. */
+        JournalEntry: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** @enum {string} */
+            kind: "note" | "work_started" | "work_finished" | "review_submitted" | "review_resolved" | "todo_done";
+            body: string;
+            actor: {
+                /** @enum {string} */
+                kind: "agent" | "user";
+                /**
+                 * Format: uuid
+                 * @description Agent or user id, when that account still existed at write time
+                 */
+                id?: string;
+                name: string;
+            };
             /** Format: date-time */
             created_at: string;
         };
@@ -3393,6 +3485,39 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
+        /** @description Per-hook translation profile for non-Relay-shaped JSON. Keys are canonical intake fields (message, from, subject, key, kind, service, state, latency_ms, level, env, release, url, at). Values are dot paths into the incoming payload: object keys, numeric array indexes, and "*" array wildcards. Wildcard matches join into one post (blank lines for message, commas for repeated from/subject/key/custom-field values, first value for singular ops metadata); Relay does not expand one batch into multiple tickets. Missing or empty paths fall back to the direct Relay-shaped fields. "fields" is an object of custom label to path entries merged into ops meta.fields (max 24). Profiles are data only — no code, expressions, or remote references. Send {} or null on update to clear. */
+        InboundPayloadMap: {
+            /** @example alerts.*.annotations.description */
+            message?: string;
+            /** @example alerts.*.labels.instance */
+            from?: string;
+            /** @example alerts.*.labels.alertname */
+            subject?: string;
+            /** @example alerts.*.fingerprint */
+            key?: string;
+            /** @example alerts.*.labels.severity */
+            kind?: string;
+            /** @example alerts.*.labels.service */
+            service?: string;
+            /** @example status */
+            state?: string;
+            /** @example metrics.duration_ms */
+            latency_ms?: string;
+            /** @example alerts.*.labels.level */
+            level?: string;
+            /** @example deployment.env */
+            env?: string;
+            /** @example deployment.release */
+            release?: string;
+            /** @example links.dashboard */
+            url?: string;
+            /** @example alerts.0.startsAt */
+            at?: string;
+            /** @description Custom ops fields as label -> payload path */
+            fields?: {
+                [key: string]: string;
+            };
+        };
         /** @description Token-secured inbound endpoint. External services POST {"message": "..."} to /api/hooks/<token> and Relay posts the body into the target conversation, tagged ["webhook", name]. The token is only returned at create/rotate — the server stores sha256 only. */
         InboundHook: {
             /** Format: uuid */
@@ -3407,6 +3532,7 @@ export interface components {
             kind?: string;
             /** @description Rendered head template — {from} {subject} {kind} {key}; empty = default */
             header_template?: string;
+            payload_map?: components["schemas"]["InboundPayloadMap"];
             /** @description first 8 chars of the token hash */
             token_hint: string;
             /** @description rlh_... — only present on create/rotate */
@@ -3475,6 +3601,14 @@ export interface components {
             token: string;
             mcp_url: string;
             api_url: string;
+        };
+        ProjectPresence: {
+            /** @description Project-visible users with at least one open event stream */
+            online: string[];
+            /** @description user id -> conversation ids currently open in live tabs */
+            viewing: {
+                [key: string]: string[];
+            };
         };
         ProjectOverview: {
             project: components["schemas"]["Project"];
@@ -5727,6 +5861,11 @@ export interface operations {
                 "application/json": {
                     name?: string;
                     agents_blocked?: boolean;
+                    /**
+                     * Format: uuid
+                     * @description Routing agent uuid; empty string clears the channel default
+                     */
+                    default_agent_id?: string;
                     /** @enum {string} */
                     intake_mode?: "" | "receive" | "chat" | "ops";
                     /**
@@ -8125,6 +8264,34 @@ export interface operations {
             };
         };
     };
+    listJournal: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Journal entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["JournalEntry"][];
+                    };
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     listReviews: {
         parameters: {
             query?: {
@@ -8939,6 +9106,7 @@ export interface operations {
                     kind?: string;
                     /** @description Rendered head line; {from} {subject} {kind} {key} placeholders. Empty = the default '`kind` **from** — *subject*' */
                     header_template?: string;
+                    payload_map?: components["schemas"]["InboundPayloadMap"];
                 };
             };
         };
@@ -9000,6 +9168,7 @@ export interface operations {
                     kind?: string;
                     /** @description {from} {subject} {kind} {key} placeholders — send '' to restore the default head */
                     header_template?: string;
+                    payload_map?: components["schemas"]["InboundPayloadMap"];
                 };
             };
         };
@@ -9386,6 +9555,67 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    projectPresence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project presence snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPresence"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setViewingPresence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    viewer_id: string;
+                    /** Format: uuid */
+                    conversation_id: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Viewing heartbeat accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        /** @description seconds before the heartbeat expires */
+                        expires_in: number;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     listReminders: {

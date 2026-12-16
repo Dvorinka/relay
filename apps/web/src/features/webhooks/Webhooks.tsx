@@ -2,6 +2,7 @@
 // here; Relay POSTs a signed event envelope for each matching domain event.
 import type {
   InboundHook,
+  InboundPayloadMap,
   WebhookDelivery,
   WebhookSubscription,
 } from "@relay/api-client";
@@ -176,8 +177,7 @@ export function WebhooksSection(props: { projectId: string }) {
     "message.created",
     "issue.created",
     "issue.updated",
-    "todo.created",
-    "todo.updated",
+    "todo.changed",
     "review.created",
     "review.responded",
     "attachment.created",
@@ -393,6 +393,7 @@ function InboundHookRow(props: {
   const [editName, setEditName] = createSignal("");
   const [editKind, setEditKind] = createSignal("");
   const [editTpl, setEditTpl] = createSignal("");
+  const [editMap, setEditMap] = createSignal("");
   const [err, setErr] = createSignal("");
   const h = () => props.h;
 
@@ -423,11 +424,23 @@ function InboundHookRow(props: {
     }
   };
   const save = async () => {
+    let payloadMap: InboundPayloadMap;
+    try {
+      const parsed: unknown = JSON.parse(editMap().trim() || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("payload map must be a JSON object");
+      }
+      payloadMap = parsed as InboundPayloadMap;
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "payload map is not valid JSON");
+      return;
+    }
     try {
       await api.updateInboundHook(h().id!, {
         ...(editName().trim() ? { name: editName().trim() } : {}),
         kind: editKind().trim(),
         header_template: editTpl().trim(),
+        payload_map: payloadMap,
       });
       setEditing(false);
       props.onChanged();
@@ -502,6 +515,7 @@ function InboundHookRow(props: {
             setEditName(h().name);
             setEditKind(h().kind ?? "");
             setEditTpl(h().header_template ?? "");
+            setEditMap(JSON.stringify(h().payload_map ?? {}, null, 2));
             setEditing(!editing());
           }}
           class="shrink-0 text-[11.5px] text-muted transition-colors hover:text-fg"
@@ -540,6 +554,20 @@ function InboundHookRow(props: {
             placeholder="Header template — {from} {subject} {kind} {key}"
             aria-label="Header template"
           />
+          <textarea
+            class={`${inputClass} min-h-28 resize-y py-1.5 font-mono text-[11px] leading-relaxed`}
+            value={editMap()}
+            onInput={(e) => setEditMap(e.currentTarget.value)}
+            placeholder={'{"message":"alerts.*.annotations.description"}'}
+            aria-label="Payload mapping JSON"
+            spellcheck={false}
+          />
+          <p class="text-[10.5px] leading-snug text-muted">
+            Payload map translates third-party JSON: target field → dot path.
+            Numeric segments index arrays, <code>*</code> walks every array
+            item, missing paths fall back to the standard fields. Send{" "}
+            <code>{"{}"}</code> to clear.
+          </p>
           <div class="flex items-center justify-end gap-2">
             <button
               type="button"
@@ -620,7 +648,9 @@ function InboundHooksSection(props: { projectId: string }) {
         (bug, feature — free-form, colored chip),{" "}
         <code class="font-mono">attachments</code> takes up to 5 base64
         files (logs, screenshots). Per-hook <em>Edit</em> sets a default
-        kind and a custom header template.
+        kind, a custom header template, and a payload map so nested
+        third-party shapes (Alertmanager, Grafana, Uptime Kuma) ingest
+        without a shim.
       </p>
 
       <Show when={freshUrl()}>

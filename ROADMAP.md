@@ -485,10 +485,14 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
 ## Phase 25 — platform liveness ◐
 
 - **Typing indicators**: shipped — ephemeral `typing` SSE events (no DB),
-  3s composer throttle, 4s display expiry, self-events ignored. Agent
-  `typing` MCP tool still open.
-- **Presence**: who is online/viewing a channel — a periodic heartbeat via
-  the existing SSE connection; rail member list greys offline.
+  3s composer throttle, 4s display expiry, self-events ignored; agents can
+  emit the same signal through the `typing` MCP tool and
+  `relay-cli typing`.
+- **Presence**: shipped — online state follows real `/events` connections,
+  offline members grey out in the project rail, and live tabs heartbeat
+  project-scoped viewing state (`presence.viewing` carries only user +
+  conversation ids). Multi-tab viewing is a set, expired/closed sessions
+  retract automatically, and the member row labels the channel being viewed.
 - ~~**Unread per channel/thread**~~ — already shipped earlier: per-channel
   badges live in the rail via `useUnreadConversations`.
 - **Draft attachment preservation**: shipped — upload-on-stage, ids +
@@ -501,18 +505,23 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   threads and orphaned staged attachments (row + storage object) —
   replaces reliance on the listThreads lazy sweep.
 
-## Phase 26 — desktop & mobile parity ◐
+## Phase 26 — desktop & mobile parity ☑
 
 - **Linux tray**: shipped — `tray_linux.go` speaks StatusNotifierItem over
   D-Bus via fyne/systray (pure Go, already an indirect dep). KDE/wlroots
   render natively; GNOME needs an AppIndicator extension, otherwise the
   icon silently never appears. macOS keeps dock conventions.
-- **Fullscreen/kiosk + always-on-top toggles** for the desktop shell
-  (requested in the activity feed).
+- **Fullscreen/kiosk + always-on-top toggles**: shipped — Settings →
+  Desktop persists both window preferences in the shell config, applies
+  them live through Wails, and restores them at launch. Fullscreen plus
+  always-on-top is the supported kiosk-style combination (not a claim of
+  restrictive OS kiosk lockdown).
 - **Mobile parity**: audited — the Expo app is a WebView shell around the
   SPA, so pulls/reviews/hooks/typing/search all inherit automatically.
   `deepLinkPath` already allows `/app/*`; share intent + notification
-  bridge work. Remaining: gesture-path polish (long-press toolbars).
+  bridge work. Gesture polish shipped: touch holds open a constrained
+  floating toolbar, ordinary taps stay inert, and swipe reply/thread paths
+  remain distinct.
 - **Deep links**: verified — `deepLinkRoute` allows `/app/**` including
   `/app/pulls`, `?pr=` and `?thread=` params ride along in the query.
 - **GitHub deploy/release events**: `deployment_status` + `release`
@@ -527,29 +536,58 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   provider interface beside `github.Client` — repo link, issue/PR mirror,
   dev panel, actions surface all generalise. Real work; GitHub stays the
   reference implementation.
-- **Inbound webhook catalog widening**: message-posting hooks (P24) cover
-  CI bots; consider a generic JSON-mapping profile (path → field) so
-  non-Relay-shaped payloads (Alertmanager, Grafana, Uptime Kuma) ingest
-  without a shim.
-- **Outbound webhook events**: add `github.ci`, `thread.*`, `channel.*`,
-  `idea.*` to the server-side catalog.
+- **Inbound webhook catalog widening**: shipped — migration 0060 adds a
+  per-hook `payload_map` JSON profile (target field → dot path, with numeric
+  array indexes and `*` array wildcards) so non-Relay-shaped payloads
+  (Alertmanager, Grafana, Uptime Kuma) ingest without a shim. Profiles are
+  validated data, never executable expressions; missing paths fall back to
+  the standard payload fields, and custom label mappings merge into ops
+  `meta.fields`.
+- **Outbound webhook events**: widened — the catalog now exposes real
+  `github.ci`, `thread.*`, `channel.*` and `idea.*` events, accepts the
+  actual `todo.changed` bus type instead of nonexistent
+  `todo.created/updated`, emits the previously advertised
+  `attachment.created`, and drops impossible `project.created`. Idea events
+  cover REST/MCP create, update, conversion and delete, carry metadata only
+  (never scenes or summaries), and require `brief:read` on agent streams.
+  Idea-to-issue conversion now emits the created issue's `issue.created`
+  event as well, and MCP conversion honors the documented backlog lane.
 - **Slack/Discord import**: last resort — outbound webhooks + inbound
   hooks already bridge most workflows.
 
-## Phase 28 — agent autonomy ☐
+## Phase 28 — agent autonomy ☑
 
-- **Review ↔ PR linkage**: reviews carry an optional `github_pr` ref;
-  approving in Relay can submit the matching GitHub review, closing the
-  agent-workflow loop (Relay verdict → GitHub review state).
-- **Agent CI loop**: `github.ci` events reach agents through MCP polling
-  or a subscribe tool — "my PR's checks went red" becomes actionable
-  without a human relay.
-- **Agent-initiated threads/channels**: `create_thread` exists; add
-  `create_channel` + scoped `channel:write` permission.
-- **Work journal**: agents append to a per-project log (built on todos +
-  reviews) so "what did the agent do overnight" answers itself.
-- **Multi-agent routing**: `@agent` mentions exist; add per-channel default
-  agent + mention-targeted wake so the right agent picks up work.
+- **Review ↔ PR linkage**: shipped — a review whose `links` include a
+  GitHub pull request on a linked repo mirrors the Relay verdict back as
+  a GitHub `APPROVE`/`REQUEST_CHANGES` review, with an explicit PR
+  comment fallback when GitHub refuses a native review (notably on the
+  app's own PRs).
+- **Agent CI loop**: shipped — `github_pr_checks` / `relay-cli gh checks`
+  exposes the PR head check matrix and a compact
+  `passing|pending|failing|none` state. CI webhooks now carry run/check
+  ids, head SHA and URL into `github.ci`; agents can follow them live on
+  `/api/agent/events` or block MCP-natively with `await_event` /
+  `relay-cli await-event`. Agent event delivery is scope-aware, so a grant
+  without `message:read` no longer receives message-bearing events.
+- **Agent-initiated threads/channels**: shipped — `create_thread` already
+  existed; `create_channel` now creates persistent project channels under
+  the explicit `channel:write` grant, idempotently by channel name. Existing
+  message-writing agents receive the new scope in migration 0056; new
+  invites expose it in the scope vocabulary.
+- **Work journal**: shipped — migration 0057 adds an append-only project
+  journal. Work starts/finishes, completed todos, review submissions, and
+  human verdicts write entries automatically; `journal_add`/`journal_list`
+  expose explicit handoff notes and context recovery over MCP, the CLI, REST,
+  and the project rail. `journal.changed` is a project-read-scoped wake event.
+- **Multi-agent routing**: shipped — migration 0058 adds a per-channel
+  default agent, and `@agent` mentions now emit point-to-point `agent.wake`
+  events. Explicit mentions win over the default; threads inherit their
+  parent channel's routing; silent messages do not wake defaults; blocked
+  channels emit no routing. Wakes carry ids plus `reason` only (never bodies),
+  are target-filtered on `/api/agent/events` and `await_event`, and are not
+  outbound webhook payloads. Humans assign defaults in the channel header;
+  agents use `set_channel_default` / `relay-cli channel-agent` under
+  `channel:write`.
 
 ## Phase 29 — outage resilience & message→GitHub filing ☑
 

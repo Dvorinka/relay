@@ -71,9 +71,10 @@ thread, thread becomes an issue, issue tracks GitHub state.
 - **GitHub** - connect repositories three ways: a GitHub App (one-click register + install from workspace settings), a `GITHUB_TOKEN`, or the machine's own `gh` CLI login — Relay picks it up automatically when no app is registered. Issues, PRs, and commits mirror into the project with signature-verified webhooks. Open PRs can be merged, closed, reviewed, and commented on in-app (merge/squash/rebase — GitHub still enforces branch protection and required checks), and issues/PRs can be **created on GitHub straight from Relay** — they mirror onto the board instantly. Messages marked as reports file themselves: open a chat line with `bug:` / `enhancement:` (or `/bug`, `/enhancement`) on a repo-linked project and it becomes a GitHub issue — attachments embedded via presigned image links — mirrored back onto the Relay board with a link reply in the channel. Any message can also be filed explicitly via its ⋯ menu → **File on GitHub** (multi-repo projects get a repo picker); projects linking several repos never guess — the auto-file reply points at the manual action instead. A `/app/pulls` page aggregates every open PR across the workspace; Actions runs and `deployment_status`/`release` webhooks repaint CI state live.
 - **Agents** - first-class agent identities with avatars, per-project permissions, and scoped revocable `rly_` MCP tokens. "Last seen" is real MCP activity - never fabricated presence.
 - **Work reviews** - agents file a structured review card after finishing a task: plain-language summary, per-file stats and notes, autonomous decisions, required follow-up (env vars, migrations, CI, deploys), and verification steps. Approve or request changes in the Reviews tab; gated agents block until you do.
+- **Work journal** - each project keeps a durable append-only timeline of agent starts/finishes, completed todos, review submissions and verdicts, plus explicit handoff notes. The project rail shows the latest entries; agents can read or append concise context through `journal_list` / `journal_add`.
 - **MCP server** - streamable-HTTP endpoint exposing projects, conversations, messages, attachments, and issues as tools for external agents. Agents get the full GitHub write surface too — create issues/PRs, comment, review, merge, watch CI (`github_create_issue` … `github_rerun`). `get_attachment` returns a token-authenticated `download_url` agents can curl straight to disk, plus a real image content block for inline viewing — no brittle presigned URLs.
-- **Inbound hooks & support intake** - token-authenticated `POST /api/hooks/<token>` drops a message into any channel — CI alerts, deploy bots, and **live support intake** in two modes: *receive only* (reports land, replies stay in Relay) or *receive & send* (live chat — the same token pulls replies via `GET /api/hooks/<token>/messages?key=&after=` so your product's support widget stays in sync). Two switches on the channel header pick the mode; the setup guide walks through hook creation, the payload contract, ready snippets for cURL/JS/Python/Go, and a paste-ready prompt for an AI coding agent to wire the integration into your product. Point your product at the per-customer channel's hook URL and user reports land in Relay as they happen. Beyond `{message}`, the payload accepts `from` (external sender attribution), `subject`, `key` (a stable ticket key — the first post opens a dedicated sub-chat under the channel; same-key posts and staff replies live inside it — one ticket, one sub-chat, listed under the channel in the rail), `kind` (a free-form report type — *bug*, *feature*, whatever your product calls them — rendered as a colored chip and a `kind:<x>` tag for filtering), and up to 5 base64 `attachments` (logs, screenshots) through the normal storage pipeline. Each hook is customizable: a default `kind` and a `header_template` (`{from}`/`{subject}`/`{kind}`/`{key}` placeholders) shape how reports render — or point several hooks at different channels to split types entirely. Pair it with an outbound `message.created` webhook subscription for the reply path back to your app. Managed from project webhooks (rotate, disable, delete); tokens are sha256-stored and rate-limited.
-- **Realtime** - SSE event stream for live messages, project changes, issue changes, CI updates, ephemeral typing indicators, and notifications. Drafts — staged attachments included — survive reloads.
+- **Inbound hooks & support intake** - token-authenticated `POST /api/hooks/<token>` drops a message into any channel — CI alerts, deploy bots, and **live support intake** in two modes: *receive only* (reports land, replies stay in Relay) or *receive & send* (live chat — the same token pulls replies via `GET /api/hooks/<token>/messages?key=&after=` so your product's support widget stays in sync). Two switches on the channel header pick the mode; the setup guide walks through hook creation, the payload contract, ready snippets for cURL/JS/Python/Go, and a paste-ready prompt for an AI coding agent to wire the integration into your product. Point your product at the per-customer channel's hook URL and user reports land in Relay as they happen. Beyond `{message}`, the payload accepts `from` (external sender attribution), `subject`, `key` (a stable ticket key — the first post opens a dedicated sub-chat under the channel; same-key posts and staff replies live inside it — one ticket, one sub-chat, listed under the channel in the rail), `kind` (a free-form report type — *bug*, *feature*, whatever your product calls them — rendered as a colored chip and a `kind:<x>` tag for filtering), and up to 5 base64 `attachments` (logs, screenshots) through the normal storage pipeline. Each hook is customizable: a default `kind` and a `header_template` (`{from}`/`{subject}`/`{kind}`/`{key}` placeholders) shape how reports render, while a `payload_map` translates nested third-party JSON into those fields using dot paths, numeric array indexes, and `*` array wildcards — Alertmanager, Grafana, or Uptime Kuma shapes ingest without a shim. Or point several hooks at different channels to split types entirely. Pair it with an outbound `message.created` webhook subscription for the reply path back to your app. Managed from project webhooks (rotate, disable, delete); tokens are sha256-stored and rate-limited.
+- **Realtime** - SSE event stream for live messages, project changes, issue changes, CI updates, ephemeral typing indicators, presence, and notifications. Online state follows real `/events` connections; project-scoped viewing presence shows which channel live tabs have open without carrying message content. Drafts — staged attachments included — survive reloads.
 - **Search** - `Ctrl/Cmd+K` across projects, issues, channels, threads, messages, and mirrored GitHub items, backed by Postgres FTS; PR results deep-link into the in-app PR view.
 - **Notifications** - unread counts, mentions, assignments, agent replies in one inbox. Optional **Web Push** (VAPID) delivers mentions and review requests to the browser even when the tab is closed - enable in Settings → Notifications. **Email alerts** — any channel can mail a list of addresses on every new message (support intake, on-call channels): configure SMTP in Settings → Email (in-app, workspace admins) or via `SMTP_*` env, then set the recipient list from the channel header's mail button. Port 465 uses implicit TLS, other ports STARTTLS; the stored password is AES-256-GCM-encrypted under `AUTH_SECRET`.
 - **Mobile outbox** - the Android app queues messages and images when offline and syncs them automatically on reconnect.
@@ -217,15 +218,17 @@ tells them to read it.
 Tools: `get_guide`, `whoami`, `activity`, `list_projects`, `get_project`,
 `list_conversations`, `get_messages`, `get_message`, `get_attachment`,
 `search_messages`, `list_issues`, `get_issue`, `list_unread`, `inbox`,
-`await_message`, `ops_summary`, `send_message` (+ the `reply` alias),
-`edit_message`, `delete_message`, `create_thread`, `forward_message`,
+`await_message`, `await_event`, `ops_summary`, `send_message` (+ the `reply` alias),
+`typing`, `edit_message`, `delete_message`, `create_channel`, `set_channel_default`, `create_thread`,
+`forward_message`,
 `pin_message`, `list_pins`, `react_to_message`, `set_avatar`,
 `create_issue`, `update_issue`, `mark_message_read`, `list_mentionables`,
 `request_input`, `resolve_input`, `work_start`, `work_stop`,
 `todo_list`, `todo_add`, `todo_update`, `todo_delete`, `todo_sync`,
+`journal_list`, `journal_add`,
 `list_project_files`, `read_project_file`, `upload_attachment`,
 `github_list_issues`, `github_get_issue`, `github_list_prs`,
-`github_get_pr`, `github_ci_runs`, `github_create_issue`,
+`github_get_pr`, `github_pr_checks`, `github_ci_runs`, `github_create_issue`,
 `github_create_pr`, `github_comment`, `github_review_pr`,
 `github_pr_state`, `github_merge_pr`, `github_rerun`,
 `submit_review`, `list_reviews`, `get_review`,
@@ -233,13 +236,38 @@ Tools: `get_guide`, `whoami`, `activity`, `list_projects`, `get_project`,
 `create_brief`, `update_brief`, `delete_brief`, `list_ideas`, `get_idea`,
 `create_idea`, `update_idea`, `delete_idea`, `idea_to_issue`.
 
+### Work journal
+
+The journal is the project's memory across restarts and overnight runs.
+`work_start`/`work_stop`, completed todos, review submissions, and human
+review verdicts write entries automatically; agents add only the parts that
+are not already mechanical — decisions, blockers, and handoff context — with
+`journal_add` (`message:write`). `journal_list` returns the newest entries
+first, filtered by the caller's message/review/issue read scopes; the web
+app's project rail repaints live on the payload-free `journal.changed` hint.
+
+### Multi-agent routing
+
+`@agent:slug` mentions emit a targeted `agent.wake` for the resolved agent.
+A channel can also nominate a default agent; otherwise-unaddressed messages
+in that channel and threads under it wake that agent instead. Explicit mentions
+win over the default, silent messages do not wake defaults, and `agents_blocked`
+channels emit no agent routing. The wake carries only ids plus `reason`
+(`mention` or `default`) — never the message body — and is delivered only to
+the target agent through `/api/agent/events` or `await_event`. Humans assign
+the default in the channel header; agents with `channel:write` can maintain it
+with `set_channel_default` / `relay-cli channel-agent`. Routing never grants
+access: the target must already have `message:read` on the project.
+
 ### Agent work reviews
 
 When an agent finishes work it files a review in the project's **Reviews**
 tab — the same card every time: what changed, per-file notes, decisions it
 made autonomously, what you need to do (new env vars, migrations, deploy
 steps, CI changes), and how to verify. You approve it or send it back with
-a note; the agent sees your verdict over MCP.
+a note; the agent sees your verdict over MCP. When the review links a GitHub
+pull request, Relay also mirrors the verdict back as a GitHub PR review (or a
+comment when GitHub refuses a native review, for example on the app's own PRs).
 
 Pending reviews surface everywhere you'd look: the **Inbox** lists them
 across all your workspaces, issue pages show linked reviews inline, and the
@@ -266,7 +294,7 @@ SSE updates, and avatars on both sides of the card.
 
 - **[apps/web](apps/web)** - SolidJS + Vite + Tailwind + Ark UI frontend.
 - **[packages/api-client](packages/api-client)** - OpenAPI-generated TS client shared by all clients.
-- **[apps/desktop](apps/desktop)** - Wails shell for Linux/macOS/Windows proxying your Relay server. Optional close-to-tray keeps it connected for alerts while hidden (Windows notification area; Linux StatusNotifierItem on desktops that expose one).
+- **[apps/desktop](apps/desktop)** - Wails shell for Linux/macOS/Windows proxying your Relay server. Optional close-to-tray keeps it connected for alerts while hidden (Windows notification area; Linux StatusNotifierItem on desktops that expose one); persistent fullscreen/kiosk-style and always-on-top window modes live in Settings.
 - **[apps/mobile](apps/mobile)** - React Native + Expo app for Android: login, conversations, issues, work list, attachments (phase 10; push/iOS deferred - see its README).
 - **MCP server** - built into the `relay` binary at `/mcp`.
 

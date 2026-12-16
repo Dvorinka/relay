@@ -25,6 +25,7 @@ import (
 	"github.com/Dvorinka/relay/internal/httpx"
 	"github.com/Dvorinka/relay/internal/ideas"
 	"github.com/Dvorinka/relay/internal/issues"
+	"github.com/Dvorinka/relay/internal/journal"
 	"github.com/Dvorinka/relay/internal/mail"
 	"github.com/Dvorinka/relay/internal/mailer"
 	"github.com/Dvorinka/relay/internal/mcpserver"
@@ -84,9 +85,14 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	issueSvc.GH = ghSvc
 	todoSvc := todos.NewService(log, pool)
 	reviewSvc := reviews.NewService(log, pool)
+	journalSvc := journal.NewService(pool)
+	todoSvc.Journal = journalSvc
+	reviewSvc.Journal = journalSvc
+	reviewSvc.GH = ghSvc
 	avSvc := avatars.NewService(log, pool, store, cfg.Limited)
 	hub := events.New()
 	projSvc.Bus = hub
+	attSvc.Bus = hub
 	avSvc.Bus = hub
 	convSvc.Bus = hub
 	issueSvc.Bus = hub
@@ -94,6 +100,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	reviewSvc.Bus = hub
 	agentSvc.Bus = hub
 	ghSvc.Bus = hub
+	journalSvc.Bus = hub
 	ghSvc.Store = store
 	// Auto-file: marked messages ("bug:", "enhancement:", …) on repo-linked
 	// projects become GitHub issues mirrored back onto the board.
@@ -112,6 +119,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	pushSvc := push.NewService(log, pool, cfg)
 	briefSvc := briefs.NewService(log, pool)
 	ideaSvc := ideas.NewService(log, pool)
+	ideaSvc.Bus = hub
 	savedSvc := saved.NewService(log, pool)
 	remSvc := reminders.NewService(log, pool)
 	remSvc.Bus = hub
@@ -144,7 +152,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 			sweep()
 		}
 	}()
-	mcpHandler := mcpserver.New(db.New(pool), store, cfg.EffectiveUploadMiB()<<20, cfg.Limited, log, ghSvc, hub, pushSvc, version)
+	mcpHandler := mcpserver.New(db.New(pool), store, cfg.EffectiveUploadMiB()<<20, cfg.Limited, log, ghSvc, hub, pushSvc, journalSvc, version)
 
 	api := r.Group("/api", corsForTokenClients())
 	// Gin 404s unmatched methods before group middleware — handle CORS
@@ -190,6 +198,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	ghSvc.RegisterRoutes(priv, api)
 	todoSvc.RegisterRoutes(priv)
 	reviewSvc.RegisterRoutes(priv)
+	journalSvc.RegisterRoutes(priv)
 	hookSvc.RegisterRoutes(priv, api)
 	avSvc.RegisterRoutes(priv)
 	rtSvc.RegisterRoutes(priv)

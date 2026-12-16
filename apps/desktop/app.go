@@ -50,7 +50,9 @@ type Config struct {
 	// RunInBackground keeps the process alive when the window closes so SSE
 	// stays connected and mention/reply toasts keep arriving. Relaunching
 	// the exe (single-instance) shows the window again.
-	RunInBackground bool `json:"run_in_background"`
+	RunInBackground   bool `json:"run_in_background"`
+	WindowFullscreen  bool `json:"window_fullscreen"`
+	WindowAlwaysOnTop bool `json:"window_always_on_top"`
 }
 
 func configPath() (string, error) {
@@ -351,6 +353,7 @@ func (a *App) buildHandler() http.Handler {
 	mux.HandleFunc("/~desktop-config", a.configFromSPA)
 	mux.HandleFunc("/~desktop-autostart", a.autostart)
 	mux.HandleFunc("/~desktop-background", a.background)
+	mux.HandleFunc("/~desktop-window", a.windowMode)
 	mux.HandleFunc("/~desktop-offline", a.workOffline)
 	switch {
 	case a.cfg.Offline:
@@ -464,6 +467,72 @@ func (a *App) background(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"enabled": a.cfg.RunInBackground,
+	})
+}
+
+func windowBoolParam(raw string) (bool, bool) {
+	switch raw {
+	case "1", "true":
+		return true, true
+	case "0", "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func (a *App) applyWindowMode() {
+	if a.ctx == nil {
+		return
+	}
+	if a.cfg.WindowFullscreen {
+		wailsruntime.WindowFullscreen(a.ctx)
+	} else {
+		wailsruntime.WindowUnfullscreen(a.ctx)
+	}
+	wailsruntime.WindowSetAlwaysOnTop(a.ctx, a.cfg.WindowAlwaysOnTop)
+}
+
+func (a *App) windowMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		q := r.URL.Query()
+		fullscreen := a.cfg.WindowFullscreen
+		alwaysOnTop := a.cfg.WindowAlwaysOnTop
+		changed := false
+		if q.Has("fullscreen") {
+			v, ok := windowBoolParam(q.Get("fullscreen"))
+			if !ok {
+				http.Error(w, "fullscreen must be 1 or 0", http.StatusBadRequest)
+				return
+			}
+			fullscreen = v
+			changed = true
+		}
+		if q.Has("always_on_top") {
+			v, ok := windowBoolParam(q.Get("always_on_top"))
+			if !ok {
+				http.Error(w, "always_on_top must be 1 or 0", http.StatusBadRequest)
+				return
+			}
+			alwaysOnTop = v
+			changed = true
+		}
+		if changed {
+			next := *a.cfg
+			next.WindowFullscreen = fullscreen
+			next.WindowAlwaysOnTop = alwaysOnTop
+			if err := next.save(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			*a.cfg = next
+			a.applyWindowMode()
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"fullscreen":    a.cfg.WindowFullscreen,
+		"always_on_top": a.cfg.WindowAlwaysOnTop,
 	})
 }
 

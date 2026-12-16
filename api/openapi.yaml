@@ -24,6 +24,7 @@ tags:
   - name: mcp
   - name: github
   - name: todos
+  - name: journal
   - name: ideas
   - name: briefs
   - name: reviews
@@ -1635,8 +1636,8 @@ paths:
   /api/channels/{channelId}:
     patch:
       operationId: updateChannel
-      summary: Rename a channel, toggle agent access, or set support-intake mode
-      description: "agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake."
+      summary: Rename a channel, configure agent routing/access, or set support-intake mode
+      description: "agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. default_agent_id routes otherwise-unaddressed channel messages to one agent through a targeted agent.wake event; the agent must already have message:read on the project, and an empty string clears routing. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake."
       tags: [conversations]
       parameters:
         - name: channelId
@@ -1652,6 +1653,10 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 60 }
                 agents_blocked: { type: boolean }
+                default_agent_id:
+                  type: string
+                  format: uuid
+                  description: "Routing agent uuid; empty string clears the channel default"
                 intake_mode:
                   type: string
                   enum: ["", receive, chat, ops]
@@ -3411,6 +3416,30 @@ paths:
                 properties:
                   deleted: { type: integer }
 
+  /api/projects/{projectId}/journal:
+    get:
+      operationId: listJournal
+      summary: Append-only project work journal, newest first
+      description: "Durable milestones written by work_start/work_stop, review submission and verdicts, completed todos, and explicit agent notes. This is the answer to 'what did agents do overnight'."
+      tags: [journal]
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: Journal entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/JournalEntry" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/projects/{projectId}/reviews:
     get:
       operationId: listReviews
@@ -3483,11 +3512,12 @@ paths:
         Streams `message.created`, `message.updated`, `message.deleted`,
         `message.read`, `reaction.updated`, `issue.created`,
         `issue.updated`, `todo.changed`, `conversation.cleared`,
-        `thread.updated`, `project.created` and `project.updated` events
-        as `data:` JSON frames. `message.read`
+        `thread.updated`, `project.created`, `project.updated`,
+        `attachment.created`, and `idea.created`/`idea.updated`/`idea.deleted`
+        events as `data:` JSON frames. `message.read`
         carries `{conversation_id, message_ids, agent}` — an agent's named
         read receipt. Events are filtered to projects the caller can
-        access. Heartbeat comments every 25s.
+        access. Heartbeat data frames every 25s.
       tags: [realtime]
       responses:
         "200":
@@ -3952,6 +3982,7 @@ paths:
                 conversation_id: { type: string, format: uuid, description: "channel or main project conversation" }
                 kind: { type: string, maxLength: 40, description: "Default report type for posts without a payload kind — e.g. 'bug'. Free-form; the platform names its own types" }
                 header_template: { type: string, description: "Rendered head line; {from} {subject} {kind} {key} placeholders. Empty = the default '`kind` **from** — *subject*'" }
+                payload_map: { $ref: "#/components/schemas/InboundPayloadMap" }
       responses:
         "201":
           description: Created — token and full URL shown once
@@ -3983,6 +4014,7 @@ paths:
                 enabled: { type: boolean }
                 kind: { type: string, maxLength: 40, description: "Default report type — send '' to clear" }
                 header_template: { type: string, description: "{from} {subject} {kind} {key} placeholders — send '' to restore the default head" }
+                payload_map: { $ref: "#/components/schemas/InboundPayloadMap" }
       responses:
         "200":
           description: Updated hook
@@ -4037,7 +4069,9 @@ paths:
         a key opens a dedicated sub-chat (a thread rooted at it, never
         expiring) and later posts with the same key land inside it —
         "attachments" (base64, max 5) upload via the storage pipeline.
-        The message lands tagged ["webhook", hook-name, "from:…", "key:…"].
+        Hooks may carry a payload_map translating nested third-party JSON
+        into these fields; see InboundPayloadMap. The message lands tagged
+        ["webhook", hook-name, "from:…", "key:…"].
       tags: [webhooks]
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
@@ -4278,6 +4312,67 @@ paths:
                   online:
                     type: array
                     items: { type: string, format: uuid }
+
+  /api/projects/{id}/presence:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: projectPresence
+      summary: Online and channel-viewing presence inside one project
+      description: >-
+        Online means at least one open /events stream. viewing maps user id
+        to the conversation ids their live tabs currently view in this
+        project. The data is ephemeral, memory-only, project-scoped, and never
+        includes message content.
+      tags: [realtime]
+      responses:
+        "200":
+          description: Project presence snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectPresence" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/projects/{id}/presence/viewing:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: setViewingPresence
+      summary: Heartbeat or clear the caller's channel-viewing presence
+      description: >-
+        viewer_id is a client-generated tab identifier (8-80 chars). Send the
+        current conversation_id at least once every 45 seconds while viewing;
+        send null or an empty string to clear. One user may have several live
+        viewer sessions. State changes fan out as presence.viewing SSE frames
+        carrying only user and conversation ids.
+      tags: [realtime]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewer_id, conversation_id]
+              properties:
+                viewer_id: { type: string, minLength: 8, maxLength: 80 }
+                conversation_id:
+                  type: [string, "null"]
+                  format: uuid
+      responses:
+        "200":
+          description: Viewing heartbeat accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, expires_in]
+                properties:
+                  ok: { type: boolean }
+                  expires_in: { type: integer, description: "seconds before the heartbeat expires" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/reminders:
     get:
@@ -5057,6 +5152,10 @@ components:
         agents_blocked:
           type: boolean
           description: "True hides the channel from MCP agents entirely"
+        default_agent_id:
+          type: ["string", "null"]
+          format: uuid
+          description: "Agent woken for otherwise-unaddressed messages in this channel; explicit @agent mentions still win"
         intake_mode:
           type: string
           enum: ["", receive, chat, ops]
@@ -5166,6 +5265,7 @@ components:
         - file:read
         - brief:read
         - brief:write
+        - channel:write
 
     AgentGrant:
       type: object
@@ -5206,6 +5306,26 @@ components:
           type: ["string", "null"]
           format: date-time
           description: Last authenticated MCP call; null means never seen.
+        created_at: { type: string, format: date-time }
+
+    JournalEntry:
+      type: object
+      description: "One immutable entry in the project's append-only work journal. Actor name/kind are snapshots so history survives account deletion."
+      required: [id, project_id, kind, body, actor, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [note, work_started, work_finished, review_submitted, review_resolved, todo_done]
+        body: { type: string, maxLength: 1000 }
+        actor:
+          type: object
+          required: [kind, name]
+          properties:
+            kind: { type: string, enum: [agent, user] }
+            id: { type: string, format: uuid, description: "Agent or user id, when that account still existed at write time" }
+            name: { type: string }
         created_at: { type: string, format: date-time }
 
     AgentReview:
@@ -5305,6 +5425,40 @@ components:
         secret_hint: { type: string, description: "whsec_…XXXX shown on list/get" }
         created_at: { type: string, format: date-time }
 
+    InboundPayloadMap:
+      type: object
+      description: >-
+        Per-hook translation profile for non-Relay-shaped JSON. Keys are
+        canonical intake fields (message, from, subject, key, kind, service,
+        state, latency_ms, level, env, release, url, at). Values are dot
+        paths into the incoming payload: object keys, numeric array indexes,
+        and "*" array wildcards. Wildcard matches join into one post (blank
+        lines for message, commas for repeated from/subject/key/custom-field
+        values, first value for singular ops metadata); Relay does not expand
+        one batch into multiple tickets. Missing or empty paths fall back to
+        the direct Relay-shaped fields. "fields" is an object of custom label to
+        path entries merged into ops meta.fields (max 24). Profiles are data
+        only — no code, expressions, or remote references. Send {} or null
+        on update to clear.
+      properties:
+        message: { type: string, example: "alerts.*.annotations.description" }
+        from: { type: string, example: "alerts.*.labels.instance" }
+        subject: { type: string, example: "alerts.*.labels.alertname" }
+        key: { type: string, example: "alerts.*.fingerprint" }
+        kind: { type: string, example: "alerts.*.labels.severity" }
+        service: { type: string, example: "alerts.*.labels.service" }
+        state: { type: string, example: "status" }
+        latency_ms: { type: string, example: "metrics.duration_ms" }
+        level: { type: string, example: "alerts.*.labels.level" }
+        env: { type: string, example: "deployment.env" }
+        release: { type: string, example: "deployment.release" }
+        url: { type: string, example: "links.dashboard" }
+        at: { type: string, example: "alerts.0.startsAt" }
+        fields:
+          type: object
+          additionalProperties: { type: string }
+          description: "Custom ops fields as label -> payload path"
+
     InboundHook:
       type: object
       description: >-
@@ -5321,6 +5475,7 @@ components:
         enabled: { type: boolean }
         kind: { type: string, description: "Default report type for posts without a payload kind" }
         header_template: { type: string, description: "Rendered head template — {from} {subject} {kind} {key}; empty = default" }
+        payload_map: { $ref: "#/components/schemas/InboundPayloadMap" }
         token_hint: { type: string, description: "first 8 chars of the token hash" }
         token: { type: string, description: "rlh_... — only present on create/rotate" }
         last_used_at: { type: string, format: date-time }
@@ -5398,6 +5553,21 @@ components:
         token: { type: string, description: "rly_... - shown once" }
         mcp_url: { type: string }
         api_url: { type: string }
+
+    ProjectPresence:
+      type: object
+      required: [online, viewing]
+      properties:
+        online:
+          type: array
+          items: { type: string, format: uuid }
+          description: "Project-visible users with at least one open event stream"
+        viewing:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string, format: uuid }
+          description: "user id -> conversation ids currently open in live tabs"
 
     ProjectOverview:
       type: object

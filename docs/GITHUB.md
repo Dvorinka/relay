@@ -25,14 +25,16 @@ only — see [Development fallback](#development-fallback).
   `/pull/N` link). Edits, closes, merges, and reopens on GitHub update the
   mirrored issue. A reconcile sweep re-pulls every linked repo's recent
   activity at boot and every 10 min, so a missed webhook self-heals instead
-  of leaving a stale mirror.
+  of leaving a stale mirror. Sweeps run outside the live-webhook critical
+  section and writes are ordered by GitHub's `updated_at`, so a slow API call
+  cannot starve webhook delivery or overwrite a fresher mirror row.
 - **Bulk import** — Development tab → **Import issues & PRs** (or
   `POST /api/projects/:id/github/import`) pulls the full history:
   `state=all`, paginated, capped at 500 per kind per repo. Open PRs land in
   `review`, merged in `done`, closed in `cancelled`; GitHub labels are
   imported with their colors. Re-runs refresh in place — no duplicates.
 - **MCP tools** — read: `github_list_issues`, `github_get_issue`,
-  `github_list_prs`, `github_get_pr`, `github_ci_runs` under `issue:read`.
+  `github_list_prs`, `github_get_pr`, `github_pr_checks`, `github_ci_runs` under `issue:read`.
   Write: `github_create_issue`, `github_create_pr`, `github_comment`,
   `github_review_pr`, `github_pr_state`, `github_merge_pr`, `github_rerun`
   under `issue:write`. Created issues/PRs are mirrored onto the board;
@@ -45,6 +47,12 @@ only — see [Development fallback](#development-fallback).
   rebase (`POST /api/projects/:id/github/pull/merge`). GitHub runs the
   merge itself and enforces branch protection, required checks, and
   reviews; Relay reports back whatever GitHub decided.
+- **Review verdict mirroring** — when an agent review links a GitHub pull
+  request (`links: [{label, url}]` in `submit_review`), a human verdict in
+  Relay submits the matching GitHub review (`APPROVE` or
+  `REQUEST_CHANGES`) as the app installation. If GitHub refuses a native
+  review — for example because the app authored the PR — Relay degrades
+  to an explicit PR comment carrying the verdict instead of dropping it.
 
 ## Setup (once per instance)
 
@@ -118,7 +126,8 @@ issue exists, the claim releases so retry is possible.
 ## Outbound webhooks (agents → Relay events)
 
 Project **Settings → Outbound webhooks**: subscribe an HTTPS endpoint to
-project events (`issue.*`, `message.created`, `review.*`, `*` …). Relay
+project events (`issue.*`, `message.created`, `todo.changed`, `review.*`,
+`channel.*`, `thread.*`, `github.ci`, `attachment.created`, `idea.*`, `*` …). Relay
 POSTs `{id, type, project_id, occurred_at, data}` with
 `X-Relay-Signature-256` (`sha256=` + HMAC of the body with the
 subscription secret, shown once at creation). Deliveries retry with

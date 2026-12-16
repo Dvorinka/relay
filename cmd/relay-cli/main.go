@@ -8,7 +8,9 @@
 //	relay-cli conversations <project_id>
 //	relay-cli messages <project_id|conversation_id> [--conv <id>] [--limit 30]
 //	relay-cli read <message_id>        (also marks the message read)
+//	relay-cli await-event <project_id> <event_type>
 //	relay-cli say <project_id> "text" [--reply <message_id>] [--attach f.png] [--silent]
+//	relay-cli typing <project_id|conversation_id>
 //	relay-cli react <message_id> <emoji>
 //	relay-cli msg-edit <message_id> "new text"
 //	relay-cli msg-del <message_id>
@@ -16,6 +18,8 @@
 //	relay-cli pins <project_id|conversation_id>
 //	relay-cli forward <message_id> <project_id>
 //	relay-cli thread <message_id> [--title t]
+//	relay-cli channel-new <project_id> "name"
+//	relay-cli channel-agent <channel_id> <agent_uuid|clear>
 //	relay-cli avatar <file-or-https-url>
 //	relay-cli redeem <rli_…> [--name x] [--mode notify]
 //	relay-cli issues <project_id>
@@ -29,6 +33,7 @@
 //	relay-cli file-read <project_id> <path> [--repo owner/name]
 //	relay-cli gh issues|prs <project_id>
 //	relay-cli gh issue|pr <project_id> <number>
+//	relay-cli gh checks <project_id> <number>
 //	relay-cli search <project_id> "query"
 //	relay-cli reviews <project_id> [--status pending]
 //	relay-cli review <review_id>
@@ -409,7 +414,7 @@ func confirm(verb string, raw json.RawMessage) {
 		}
 	}
 	pick(m)
-	for _, k := range []string{"message", "thread", "issue", "idea", "brief", "review"} {
+	for _, k := range []string{"message", "thread", "channel", "issue", "idea", "brief", "review", "entry"} {
 		if sub := asMap(m[k]); sub != nil {
 			before := len(bits)
 			pick(sub)
@@ -547,6 +552,20 @@ func render(kind string, raw json.RawMessage) {
 			}
 			fmt.Printf("[%s] %s  %s\n", mark, str(m, "content"), str(m, "id"))
 		}
+	case "journal":
+		if n := num(top["hidden"]); n > 0 {
+			fmt.Printf("… %d entries hidden by your scopes\n", n)
+		}
+		for _, e := range rows("entries") {
+			m := asMap(e)
+			actor := asMap(m["actor"])
+			name := str(actor, "name")
+			if str(actor, "kind") == "agent" {
+				name += "·agent"
+			}
+			kind := strings.ReplaceAll(str(m, "kind"), "_", "-")
+			fmt.Printf("%s  %-16s %-18s %s\n", fmtTime(m["created_at"]), kind, name, str(m, "body"))
+		}
 	case "ideas":
 		for _, i := range rows("ideas") {
 			m := asMap(i)
@@ -592,6 +611,14 @@ func render(kind string, raw json.RawMessage) {
 			fmt.Printf("%-12s %-10s %-12s %-8s %s\n",
 				fmt.Sprint(num(m["run_number"])), str(m, "status"),
 				str(m, "conclusion"), str(m, "branch"), str(m, "name"))
+		}
+	case "ghchecks":
+		counts := asMap(top["counts"])
+		fmt.Printf("PR #%v checks: %s  (%v passing, %v pending, %v failing)\n",
+			top["number"], str(top, "state"), counts["passing"], counts["pending"], counts["failing"])
+		for _, it := range rows("checks") {
+			m := asMap(it)
+			fmt.Printf("  %-10s %-28s %s\n", str(m, "state"), str(m, "name"), str(m, "url"))
 		}
 	case "whoami":
 		ws := asMap(top["workspace"])
@@ -714,6 +741,14 @@ func render(kind string, raw json.RawMessage) {
 		fmt.Printf("%s %s  %s\n  %s\n", str(m, "id"),
 			str(asMap(m["author"]), "name"), fmtTime(m["created_at"]),
 			truncate(str(m, "body"), 140))
+	case "event":
+		if str(top, "status") != "event" {
+			fmt.Println("no event within timeout")
+			break
+		}
+		e := asMap(top["event"])
+		data := asMap(e["data"])
+		fmt.Printf("%s  %s  %s\n", str(e, "type"), str(e, "project_id"), eventSummary(data))
 	case "mentionables":
 		for _, u := range list(top, "users") {
 			fmt.Printf("@%s\n", str(asMap(u), "name"))
@@ -791,12 +826,14 @@ Chat
   unread                                per-conversation unread breakdown
   inbox                                 mentions, replies and unread aimed at you
   await <project_id|conversation_id>    block until a reply lands (--timeout s)
+  await-event <project_id> <event_type>  block until a live project event arrives
   conversations <project_id>            list conversations (id, kind, name, unread)
   mentionables <project_id>             names that resolve: @users, @agents, KEY-1, repo#N
   messages <project_id|conversation_id> list messages (--tags t, --before id to paginate)
   read <message_id>                     show one message + mark it read
   say <project_id|conversation_id> <body|-> [--reply id] [--tags a,b] [--attach f.png] [--silent]
                                               post a message; "-" or --file reads the body from stdin/a file
+  typing <project_id|conversation_id>     broadcast an ephemeral typing indicator
   react <message_id> <emoji>            toggle a reaction
   msg-edit <message_id> <body|->        edit an unread agent message
   msg-del <message_id>                  delete an own unread message
@@ -804,6 +841,8 @@ Chat
   pins <project_id|conversation_id>     list pinned messages
   forward <message_id> <project_id>     forward a message into another project
   thread <message_id> [title]           open (or get) the thread on a message
+  channel-new <project_id> <name>       create a persistent channel (channel:write)
+  channel-agent <channel_id> <agent|clear>  set the channel default routing agent
   avatar <file|url>                     set this agent's profile picture
 
 Work
@@ -816,6 +855,8 @@ Work
   todo-done|todo-undo|todo-del <id>     update todos
   todo-set <id> <status>                set status (todo|in_progress|done)
   todo-sync <project_id> --file list.json   mirror your whole task list in one call
+  journal <project_id> [--limit n]        durable work log: what happened and when
+  journal-add <project_id> <body|->       append a decision/blocker/handoff note
   work-start <project_id> <title>       status message + progress thread
   work-stop <status_msg_id> [summary]   close the work status
   ask <message_id> <user> <question>    ask a person (thread + @mention)
@@ -839,6 +880,7 @@ GitHub
                                               submit a PR review
   gh pr-state <project_id> <num> open|closed  close or reopen a PR
   gh merge <project_id> <num> [merge|squash|rebase]   merge a PR
+  gh checks <project_id> <number>         CI checks on a pull request head
   gh ci <project_id>                    recent workflow runs
   gh rerun <project_id> <run_id>        rerun a workflow run
 
@@ -982,6 +1024,13 @@ Environment: RELAY_URL, RELAY_TOKEN.
 			a["project_id"] = need(args, 1, "project_id or conversation_id")
 		}
 		run("await", "await_message", a)
+
+	case "await-event":
+		run("event", "await_event", map[string]any{
+			"project_id": projectID(s, need(args, 1, "project_id")),
+			"event_type": need(args, 2, "event_type"),
+			"timeout_s":  *flagTimeout,
+		})
 
 	case "unread":
 		// Prefer the server-side rollup (one call); fall back to composing
@@ -1144,6 +1193,15 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		}
 		runOK("posted", "send_message", a)
 
+	case "typing":
+		a := map[string]any{}
+		if *flagConv != "" {
+			a["conversation_id"] = *flagConv
+		} else {
+			a["project_id"] = need(args, 1, "project_id or conversation_id")
+		}
+		runOK("typing", "typing", a)
+
 	case "attach":
 		// attach <pid> <file> — standalone upload; the id can later go to
 		// send_message's attachment_ids (--json gives the full object).
@@ -1198,6 +1256,22 @@ Environment: RELAY_URL, RELAY_TOKEN.
 			a["title"] = args[2]
 		}
 		runOK("thread", "create_thread", a)
+
+	case "channel-new":
+		runOK("channel", "create_channel", map[string]any{
+			"project_id": need(args, 1, "project_id"),
+			"name":       need(args, 2, "channel name"),
+		})
+
+	case "channel-agent":
+		agentID := need(args, 2, "agent uuid or clear")
+		if agentID == "clear" {
+			agentID = ""
+		}
+		runOK("channel", "set_channel_default", map[string]any{
+			"channel_id": need(args, 1, "channel_id"),
+			"agent_id":   agentID,
+		})
 
 	case "avatar":
 		// avatar <file|url> — files go up base64-encoded; http(s) URLs are
@@ -1302,6 +1376,22 @@ Environment: RELAY_URL, RELAY_TOKEN.
 			fail("bad todo JSON:", err)
 		}
 		runOK("synced", "todo_sync", map[string]any{"project_id": pid, "items": items})
+
+	case "journal":
+		run("journal", "journal_list", map[string]any{
+			"project_id": need(args, 1, "project_id"),
+			"limit":      *flagLimit,
+		})
+
+	case "journal-add":
+		var text string
+		if len(args) > 2 {
+			text = args[2]
+		}
+		runOK("journaled", "journal_add", map[string]any{
+			"project_id": need(args, 1, "project_id"),
+			"body":       readArgBody(text),
+		})
 
 	case "work-start":
 		// work-start <project_id> <title> — status message + progress thread
@@ -1437,6 +1527,9 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		case "pr":
 			name = "github_get_pr"
 			a["number"] = atoi(need(args, 3, "number"))
+		case "checks":
+			name = "github_pr_checks"
+			a["number"] = atoi(need(args, 3, "number"))
 		case "issue-new":
 			// gh issue-new <pid> <title> [body|-]
 			name = "github_create_issue"
@@ -1533,6 +1626,8 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		switch sub {
 		case "ci":
 			kind = "ghci"
+		case "checks":
+			kind = "ghchecks"
 		case "issue", "pr":
 			kind = "ghdetail"
 		}
@@ -1904,6 +1999,22 @@ func streamEvents(s *session) {
 
 // eventSummary distils an event payload to one line for the human view.
 func eventSummary(d map[string]any) string {
+	if repo := str(d, "repo"); repo != "" {
+		out := repo + " " + str(d, "kind")
+		if v := str(d, "name"); v != "" {
+			out += " " + v
+		}
+		if v := str(d, "status"); v != "" {
+			out += " " + v
+		}
+		if v := str(d, "conclusion"); v != "" {
+			out += "/" + v
+		}
+		return out
+	}
+	if ch := asMap(d["channel"]); ch != nil {
+		return str(ch, "name")
+	}
 	if m := asMap(d["message"]); m != nil {
 		return str(asMap(m["author"]), "name") + ": " + truncate(str(m, "body"), 80)
 	}
@@ -2011,10 +2122,10 @@ func atoi(s string) int {
 }
 
 func completionScript(shell string) string {
-	cmds := "guide whoami projects project activity unread inbox await conversations mentionables messages read say react msg-edit msg-del " +
-		"pin unpin pins forward thread avatar issues " +
+	cmds := "guide whoami projects project activity unread inbox await await-event conversations mentionables messages read say react msg-edit msg-del " +
+		"pin unpin pins forward thread channel-new channel-agent avatar issues " +
 		"issue issue-new issue-set todos todo-add todo-done todo-undo todo-del " +
-		"todo-set todo-sync work-start work-stop ask resolve events " +
+		"todo-set todo-sync journal journal-add work-start work-stop ask resolve events " +
 		"search files file-read attach gh reviews review review-submit review-await " +
 		"briefs brief brief-new brief-set brief-del brief-policy " +
 		"ideas idea idea-new idea-set idea-del idea-promote attachment redeem version completion"

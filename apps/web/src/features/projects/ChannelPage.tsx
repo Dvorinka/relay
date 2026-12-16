@@ -1,4 +1,4 @@
-import { createResource, createSignal, Show } from "solid-js";
+import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { useNavigate, useParams } from "@solidjs/router";
 import type { Channel, Conversation as ApiConversation } from "@relay/api-client";
 import { api } from "../../lib/api";
@@ -7,7 +7,9 @@ import { onCleanup } from "solid-js";
 import { copyText } from "../../lib/clipboard";
 import { confirmDestructive } from "../../components/Confirm";
 import { Spinner, Tip } from "../../components/ui";
+import { Select } from "../../components/Select";
 import {
+  BotIcon,
   CheckIcon,
   ChevronLeftIcon,
   InboxIcon,
@@ -23,6 +25,7 @@ import { Conversation } from "../conversations/Conversation";
 import { IntakeGuide } from "./IntakeGuide";
 import { EmailAlerts } from "./EmailAlerts";
 import { OpsBar } from "../../components/OpsBar";
+import { clearPresenceTarget, setPresenceTarget } from "../../stores/presence";
 
 // ChannelPage renders one persistent side channel: the same message surface
 // as the project chat, headed by channel controls (rename, agent access,
@@ -33,6 +36,10 @@ export default function ChannelPage() {
   const [channels, { refetch }] = createResource(
     () => params.projectId,
     (id) => api.listChannels(id).then((r) => r.channels),
+  );
+  const [agents] = createResource(
+    () => params.projectId,
+    (id) => api.listProjectAgents(id).then((r) => r.agents),
   );
   const unsub = subscribe((e) => {
     if (e.type === "stream.resync") {
@@ -46,6 +53,30 @@ export default function ChannelPage() {
   onCleanup(unsub);
 
   const channel = () => channels()?.find((c) => c.id === params.channelId);
+
+  // Assert this channel as the tab's viewing target for project presence.
+  // Params are reactive; because the viewer key is per tab, asserting the new
+  // channel atomically replaces the old one server-side.
+  let viewingTarget: { projectId: string; conversationId: string } | undefined;
+  createEffect(() => {
+    const next = {
+      projectId: params.projectId,
+      conversationId: params.channelId,
+    };
+    if (
+      !viewingTarget ||
+      viewingTarget.projectId !== next.projectId ||
+      viewingTarget.conversationId !== next.conversationId
+    ) {
+      setPresenceTarget(next.projectId, next.conversationId);
+    }
+    viewingTarget = next;
+  });
+  onCleanup(() => {
+    if (viewingTarget) {
+      clearPresenceTarget(viewingTarget.projectId, viewingTarget.conversationId);
+    }
+  });
 
   const [renaming, setRenaming] = createSignal(false);
   const [draft, setDraft] = createSignal("");
@@ -74,6 +105,28 @@ export default function ChannelPage() {
       .catch(() => {});
     refetch();
   }
+
+  async function setDefaultAgent(agentId: string) {
+    const ch = channel();
+    if (!ch || (ch.default_agent_id ?? "") === agentId) return;
+    await api
+      .updateChannel(ch.id, { default_agent_id: agentId })
+      .catch(() => {});
+    refetch();
+  }
+
+  const defaultAgentOptions = () => [
+    { value: "", label: "No default agent" },
+    ...(agents() ?? []).map((a) => {
+      const canRead = (a.grant_scopes ?? []).includes("message:read");
+      return {
+        value: a.id,
+        label: a.name,
+        hint: canRead ? a.slug : `${a.slug} · no message:read`,
+        disabled: !canRead,
+      };
+    }),
+  ];
 
   async function setIntake(mode: "" | "receive" | "chat" | "ops") {
     const ch = channel();
@@ -178,6 +231,24 @@ export default function ChannelPage() {
                   ? "ops"
                   : "intake"}
             </button>
+          </Tip>
+        </Show>
+        <Show when={(agents()?.length ?? 0) > 0}>
+          <Tip
+            text="Default agent"
+            hint="Otherwise-unaddressed messages in this channel wake this agent; explicit @agent mentions still win"
+          >
+            <span class="flex items-center gap-0.5 rounded-full bg-hover px-1.5 py-0.5 text-muted">
+              <BotIcon class="h-3 w-3" />
+              <Select
+                value={channel()?.default_agent_id ?? ""}
+                options={defaultAgentOptions()}
+                onChange={(v) => void setDefaultAgent(v)}
+                ariaLabel="Default agent"
+                align="right"
+                triggerClass="h-5 border-0 bg-transparent px-1 text-[10.5px] font-medium text-muted outline-none transition-colors hover:text-fg"
+              />
+            </span>
           </Tip>
         </Show>
         <div class="ml-auto flex shrink-0 items-center gap-0.5">

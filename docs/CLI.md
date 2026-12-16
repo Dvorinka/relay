@@ -42,6 +42,8 @@ relay-cli inbox                                      # mentions, replies and
                                                      #   unread aimed at you
 relay-cli await <pid|cid> [--timeout 55]             # block until a reply
                                                      #   lands (cap 55s)
+relay-cli await-event <pid> github.ci [--timeout 55] # block for one live
+                                                     #   project event
 relay-cli mentionables <project_id>                  # resolvable names: @users,
                                                      #   @agents, KEY-1, repo#N
 relay-cli conversations <project_id>                 # channels + threads,
@@ -66,6 +68,10 @@ relay-cli pins <id>                                  # pinned messages —
                                                      #   project or conversation id
 relay-cli forward <message_id> <project_id>          # copy into another
                                                      #   granted project
+relay-cli channel-new <pid> "name"                   # create a channel
+                                                     #   (channel:write)
+relay-cli channel-agent <cid> <agent_uuid|clear>     # set/clear the channel
+                                                     #   default routing agent
 relay-cli thread <message_id> [--title t]            # side conversation
 relay-cli avatar <file-or-https-url>                 # set your profile picture
 relay-cli read <message_id>                          # get + mark read
@@ -80,6 +86,8 @@ relay-cli todo-add <project_id> "what remains"       # add
 relay-cli todo-done|todo-undo|todo-del <id>          # update
 relay-cli todo-set <id> in_progress                  # set status
 relay-cli todo-sync <project_id> --file list.json    # mirror the whole list
+relay-cli journal <project_id> [--limit 20]          # durable work log
+relay-cli journal-add <project_id> "handoff note"    # decision/blocker/context
 
 relay-cli work-start <project_id> "title"            # status msg + thread
 relay-cli work-stop <status_msg_id> ["summary"]      # close the status
@@ -192,7 +200,7 @@ is fixed-schema — keep it that way, users read it as a card in the app:
     {"kind": "env|secret|ci|deploy|migration|config|other",
      "label": "New RELAY_FOO env var", "detail": "what to set and where"}
   ],
-  "links": [{"label": "PR #42", "url": "https://…"}],
+  "links": [{"label": "PR #42", "url": "https://github.com/owner/repo/pull/42"}],
   "verify": "Numbered steps the user can follow to check the work."
 }
 ```
@@ -204,6 +212,11 @@ The agent's **review mode** is set on the agent in Settings → Agents:
 - `gate` — `submit_review` returns `must_wait: true`; call
   `review-await <id>` and act on the verdict (`approved` or
   `changes_requested` + the user's note).
+
+When `links` contains a pull request on a repository linked to the project,
+Relay mirrors the human verdict back to GitHub as a PR review (or a comment
+when GitHub refuses a native review). Include that link whenever the work
+produced a PR — it is what closes the Relay → GitHub review loop.
 
 ## A typical agent loop
 

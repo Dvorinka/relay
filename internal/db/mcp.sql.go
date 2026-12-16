@@ -438,8 +438,8 @@ func (q *Queries) CreateAgentMessage(ctx context.Context, arg CreateAgentMessage
 const createIssueForAgent = `-- name: CreateIssueForAgent :one
 insert into issues (project_id, number, title, description, status, priority, assignee_id, created_by, agent_id)
 values ($1, $2, $3, $4,
-        'todo', $5, null, null, $6)
-returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url
+        $5, $6, null, null, $7)
+returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url, github_updated_at
 `
 
 type CreateIssueForAgentParams struct {
@@ -447,6 +447,7 @@ type CreateIssueForAgentParams struct {
 	Number      int32       `json:"number"`
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
+	Status      string      `json:"status"`
 	Priority    string      `json:"priority"`
 	AgentID     pgtype.UUID `json:"agent_id"`
 }
@@ -457,6 +458,7 @@ func (q *Queries) CreateIssueForAgent(ctx context.Context, arg CreateIssueForAge
 		arg.Number,
 		arg.Title,
 		arg.Description,
+		arg.Status,
 		arg.Priority,
 		arg.AgentID,
 	)
@@ -483,6 +485,7 @@ func (q *Queries) CreateIssueForAgent(ctx context.Context, arg CreateIssueForAge
 		&i.GithubUrl,
 		&i.GithubAuthor,
 		&i.GithubAvatarUrl,
+		&i.GithubUpdatedAt,
 	)
 	return i, err
 }
@@ -510,7 +513,7 @@ func (q *Queries) GetAttachmentByID(ctx context.Context, id pgtype.UUID) (Attach
 }
 
 const getIssueForAgent = `-- name: GetIssueForAgent :one
-select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, u.name as assignee_name, u.avatar_key as assignee_avatar
+select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, i.github_updated_at, u.name as assignee_name, u.avatar_key as assignee_avatar
 from issues i
 left join users u on u.id = i.assignee_id
 where i.id = $1
@@ -538,6 +541,7 @@ type GetIssueForAgentRow struct {
 	GithubUrl       pgtype.Text        `json:"github_url"`
 	GithubAuthor    pgtype.Text        `json:"github_author"`
 	GithubAvatarUrl pgtype.Text        `json:"github_avatar_url"`
+	GithubUpdatedAt pgtype.Timestamptz `json:"github_updated_at"`
 	AssigneeName    pgtype.Text        `json:"assignee_name"`
 	AssigneeAvatar  pgtype.Text        `json:"assignee_avatar"`
 }
@@ -567,6 +571,7 @@ func (q *Queries) GetIssueForAgent(ctx context.Context, id pgtype.UUID) (GetIssu
 		&i.GithubUrl,
 		&i.GithubAuthor,
 		&i.GithubAvatarUrl,
+		&i.GithubUpdatedAt,
 		&i.AssigneeName,
 		&i.AssigneeAvatar,
 	)
@@ -669,16 +674,16 @@ func (q *Queries) GetMessageFull(ctx context.Context, id pgtype.UUID) (GetMessag
 }
 
 const listProjectConversations = `-- name: ListProjectConversations :many
-select c.id, c.project_id, c.kind, c.issue_id, c.created_at, c.brief_id, c.parent_message_id, c.title, c.created_by_user, c.created_by_agent, c.creator_name_snapshot, c.expires_at, c.agents_blocked, c.intake_mode, c.email_alerts, i.number as issue_number, i.title as issue_title,
+select c.id, c.project_id, c.kind, c.issue_id, c.created_at, c.brief_id, c.parent_message_id, c.title, c.created_by_user, c.created_by_agent, c.creator_name_snapshot, c.expires_at, c.agents_blocked, c.intake_mode, c.email_alerts, c.default_agent_id, i.number as issue_number, i.title as issue_title,
        lm.message_count, lm.last_message_at, lm.last_body, lm.last_author
 from conversations c
   left join issues i on i.id = c.issue_id
   left join lateral (
     select count(*)::int as message_count,
            max(m.created_at)::timestamptz as last_message_at,
-           coalesce((array_agg(m.body order by m.created_at desc, m.id desc))[1]::text, '') as last_body,
-           coalesce((array_agg(coalesce(u.name, au.name, nullif(m.author_name_snapshot, ''), '')
-                      order by m.created_at desc, m.id desc))[1]::text, '') as last_author
+           (coalesce((array_agg(m.body order by m.created_at desc, m.id desc))[1]::text, ''::text))::text as last_body,
+           (coalesce((array_agg(coalesce(u.name, au.name, nullif(m.author_name_snapshot, ''), '')::text
+                      order by m.created_at desc, m.id desc))[1]::text, ''::text))::text as last_author
     from messages m
     left join users u on u.id = m.author_user_id
     left join agents au on au.id = m.author_agent_id
@@ -706,6 +711,7 @@ type ListProjectConversationsRow struct {
 	AgentsBlocked       bool               `json:"agents_blocked"`
 	IntakeMode          string             `json:"intake_mode"`
 	EmailAlerts         []string           `json:"email_alerts"`
+	DefaultAgentID      pgtype.UUID        `json:"default_agent_id"`
 	IssueNumber         pgtype.Int4        `json:"issue_number"`
 	IssueTitle          pgtype.Text        `json:"issue_title"`
 	MessageCount        int32              `json:"message_count"`
@@ -742,6 +748,7 @@ func (q *Queries) ListProjectConversations(ctx context.Context, projectID pgtype
 			&i.AgentsBlocked,
 			&i.IntakeMode,
 			&i.EmailAlerts,
+			&i.DefaultAgentID,
 			&i.IssueNumber,
 			&i.IssueTitle,
 			&i.MessageCount,
@@ -760,7 +767,7 @@ func (q *Queries) ListProjectConversations(ctx context.Context, projectID pgtype
 }
 
 const listProjectIssuesForAgent = `-- name: ListProjectIssuesForAgent :many
-select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, u.name as assignee_name, u.avatar_key as assignee_avatar
+select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, i.github_updated_at, u.name as assignee_name, u.avatar_key as assignee_avatar
 from issues i
 left join users u on u.id = i.assignee_id
 where i.project_id = $1
@@ -797,6 +804,7 @@ type ListProjectIssuesForAgentRow struct {
 	GithubUrl       pgtype.Text        `json:"github_url"`
 	GithubAuthor    pgtype.Text        `json:"github_author"`
 	GithubAvatarUrl pgtype.Text        `json:"github_avatar_url"`
+	GithubUpdatedAt pgtype.Timestamptz `json:"github_updated_at"`
 	AssigneeName    pgtype.Text        `json:"assignee_name"`
 	AssigneeAvatar  pgtype.Text        `json:"assignee_avatar"`
 }
@@ -832,6 +840,7 @@ func (q *Queries) ListProjectIssuesForAgent(ctx context.Context, arg ListProject
 			&i.GithubUrl,
 			&i.GithubAuthor,
 			&i.GithubAvatarUrl,
+			&i.GithubUpdatedAt,
 			&i.AssigneeName,
 			&i.AssigneeAvatar,
 		); err != nil {

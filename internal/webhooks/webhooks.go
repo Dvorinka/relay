@@ -42,10 +42,14 @@ import (
 var EventCatalog = []string{
 	"message.created",
 	"issue.created", "issue.updated",
-	"todo.created", "todo.updated",
-	"review.created", "review.responded",
+	"todo.changed",
+	"review.created", "review.responded", "journal.changed",
+	"channel.created", "channel.updated", "channel.deleted",
+	"thread.created", "thread.updated", "thread.deleted",
+	"github.ci",
 	"attachment.created",
-	"project.created", "project.updated",
+	"idea.created", "idea.updated", "idea.deleted",
+	"project.updated",
 }
 
 type Service struct {
@@ -479,6 +483,11 @@ func matchEvent(patterns []string, typ string) bool {
 }
 
 func (s *Service) dispatch(e events.Event) {
+	// Point-to-point agent wakes are internal transport, never project webhook
+	// payloads — even though their data carries no message body.
+	if e.TargetAgentID != nil {
+		return
+	}
 	pid := pgtype.UUID{Bytes: e.ProjectID, Valid: true}
 	for _, sub := range s.subsFor(context.Background(), pid) {
 		if matchEvent(sub.Events, e.Type) {

@@ -133,6 +133,7 @@ type Conversation struct {
 	AgentsBlocked       bool               `json:"agents_blocked"`
 	IntakeMode          string             `json:"intake_mode"`
 	EmailAlerts         []string           `json:"email_alerts"`
+	DefaultAgentID      pgtype.UUID        `json:"default_agent_id"`
 }
 
 type GithubApp struct {
@@ -188,6 +189,7 @@ type InboundHook struct {
 	LastUsedAt     pgtype.Timestamptz `json:"last_used_at"`
 	Kind           string             `json:"kind"`
 	HeaderTemplate string             `json:"header_template"`
+	PayloadMap     []byte             `json:"payload_map"`
 }
 
 type InboundHookThread struct {
@@ -219,6 +221,7 @@ type Issue struct {
 	GithubUrl       pgtype.Text        `json:"github_url"`
 	GithubAuthor    pgtype.Text        `json:"github_author"`
 	GithubAvatarUrl pgtype.Text        `json:"github_avatar_url"`
+	GithubUpdatedAt pgtype.Timestamptz `json:"github_updated_at"`
 }
 
 type IssueActivity struct {
@@ -398,6 +401,7 @@ type Repository struct {
 	DefaultBranch  string             `json:"default_branch"`
 	LinkedBy       pgtype.UUID        `json:"linked_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Provider       string             `json:"provider"`
 }
 
 type SavedFilter struct {
@@ -488,6 +492,18 @@ type WebhookSubscription struct {
 	CreatedBy pgtype.UUID        `json:"created_by"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WorkJournalEntry struct {
+	ID        pgtype.UUID        `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	AgentID   pgtype.UUID        `json:"agent_id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	ActorKind string             `json:"actor_kind"`
+	ActorName string             `json:"actor_name"`
+	Kind      string             `json:"kind"`
+	Body      string             `json:"body"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type Workspace struct {
