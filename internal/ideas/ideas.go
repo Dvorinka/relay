@@ -12,6 +12,7 @@ import (
 
 	"github.com/Dvorinka/relay/internal/auth"
 	"github.com/Dvorinka/relay/internal/db"
+	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/httpx"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -26,6 +27,9 @@ var keyPattern = regexp.MustCompile(`^[A-Z0-9]{2,6}$`)
 type Service struct {
 	q   *db.Queries
 	log *zap.Logger
+	// Bus publishes idea lifecycle metadata for SSE and outbound webhooks.
+	// Optional — nil-safe.
+	Bus *events.Hub
 }
 
 func NewService(log *zap.Logger, pool *pgxpool.Pool) *Service {
@@ -214,12 +218,13 @@ func (s *Service) create(c *gin.Context, wsID, projectID pgtype.UUID, key, name,
 		httpx.Error(c, http.StatusInternalServerError, "internal", "could not create idea")
 		return
 	}
+	PublishEvent(s.Bus, "idea.created", i)
 	c.JSON(http.StatusCreated, ideaJSON(i, key, name, auth.CurrentUser(c).Name))
 }
 
 func (s *Service) handleGet(c *gin.Context) {
 	i := c.MustGet(ctxIdeaKey).(db.GetIdeaRow)
-	c.JSON(http.StatusOK, ideaJSON(getToIdea(i), i.ProjectKey.String, i.ProjectName.String, i.AuthorName))
+	c.JSON(http.StatusOK, ideaJSON(GetToIdea(i), i.ProjectKey.String, i.ProjectName.String, i.AuthorName))
 }
 
 func (s *Service) handleUpdate(c *gin.Context) {
@@ -278,6 +283,7 @@ func (s *Service) handleUpdate(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "could not update idea")
 		return
 	}
+	publishUpdate(s.Bus, GetToIdea(i), updated)
 	c.JSON(http.StatusOK, ideaJSON(updated, key, name, i.AuthorName))
 }
 
@@ -287,6 +293,7 @@ func (s *Service) handleDelete(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "could not delete idea")
 		return
 	}
+	PublishEvent(s.Bus, "idea.deleted", GetToIdea(i))
 	c.Status(http.StatusNoContent)
 }
 
@@ -379,12 +386,61 @@ func (s *Service) handleConvert(c *gin.Context) {
 }
 
 func (s *Service) markConverted(c *gin.Context, id pgtype.UUID) {
-	_, err := s.q.UpdateIdea(c.Request.Context(), db.UpdateIdeaParams{
+	updated, err := s.q.UpdateIdea(c.Request.Context(), db.UpdateIdeaParams{
 		ID:     id,
 		Status: pgtype.Text{String: "converted", Valid: true},
 	})
 	if err != nil {
 		s.log.Error("mark idea converted", zap.Error(err))
+		return
+	}
+	PublishEvent(s.Bus, "idea.updated", updated)
+}
+
+// EventJSON is the lifecycle payload shape. It deliberately omits summary
+// and scene: both are unbounded document content, while subscribers only need
+// enough metadata to decide whether to refetch the idea by id.
+func EventJSON(i db.Idea) gin.H {
+	var pid any
+	if i.ProjectID.Valid {
+		pid = uid(i.ProjectID)
+	}
+	return gin.H{
+		"id":           uid(i.ID),
+		"workspace_id": uid(i.WorkspaceID),
+		"project_id":   pid,
+		"title":        i.Title,
+		"status":       i.Status,
+		"created_at":   i.CreatedAt.Time,
+		"updated_at":   i.UpdatedAt.Time,
+	}
+}
+
+// PublishEvent emits one project-scoped idea event. Platform-wide ideas have
+// no project audience, so they are deliberately silent here rather than
+// leaking workspace-wide documents into an arbitrary project stream.
+func PublishEvent(hub *events.Hub, typ string, i db.Idea) {
+	if hub == nil || !i.ProjectID.Valid {
+		return
+	}
+	publishEventTo(hub, typ, i.ProjectID, i)
+}
+
+func publishEventTo(hub *events.Hub, typ string, projectID pgtype.UUID, i db.Idea) {
+	pid, _ := uuid.FromBytes(projectID.Bytes[:])
+	hub.Publish(events.Event{Type: typ, ProjectID: pid,
+		Data: map[string]any{"idea": EventJSON(i)}})
+}
+
+func publishUpdate(hub *events.Hub, before, after db.Idea) {
+	if hub == nil {
+		return
+	}
+	PublishEvent(hub, "idea.updated", after)
+	moved := before.ProjectID.Valid &&
+		(!after.ProjectID.Valid || before.ProjectID.Bytes != after.ProjectID.Bytes)
+	if moved {
+		publishEventTo(hub, "idea.updated", before.ProjectID, after)
 	}
 }
 
@@ -437,7 +493,9 @@ func wsToIdea(r db.ListWorkspaceIdeasRow) db.Idea {
 	}
 }
 
-func getToIdea(r db.GetIdeaRow) db.Idea {
+// GetToIdea converts the joined read row back to the base row for mutation
+// paths that need the lifecycle payload without the join decoration.
+func GetToIdea(r db.GetIdeaRow) db.Idea {
 	return db.Idea{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID,
 		Title: r.Title, Summary: r.Summary,

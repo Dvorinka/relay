@@ -308,7 +308,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `list_unread` | `unread [--project K]` | conversations with unread, all projects or project-scoped; each row carries `latest_unread` excerpt |
 | `inbox` | `inbox` | what's aimed at you: `mention`/`reply`/`unread` rows with excerpts |
 | `await_message` | `await <pid|cid> [--timeout s]` | block for a reply from another author; `{status:"timeout"}` at the cap — re-call to keep waiting |
-| `await_event` | `await-event <pid> <type> [--timeout s]` | block for one live project event (`agent.wake`, `github.ci`, `channel.created`, `todo.changed`, …); scope-checked by event type and target-filtered for agent wakes |
+| `await_event` | `await-event <pid> <type> [--timeout s]` | block for one live project event (`agent.wake`, `github.ci`, `channel.created`, `todo.changed`, `idea.updated`, …); scope-checked by event type and target-filtered for agent wakes |
 | `list_conversations` | `conversations <pid>` | channels + threads, most recent activity first; `last_message_at`/`last_message_excerpt`/`message_count` + `kind`, `name`, `expires_at`, `unread_count` |
 | `get_messages` | `messages <pid|cid> [--limit] [--tags t] [--before mid]` | read a conversation; returns `{messages:[…], next_before?}` — pass `next_before` back as `before` to page older; `after` pages newer; `unread_only`, `author_kind` (user\|agent\|system), `minimal` trim the output; `was_unread` flags what was new — fetching marks read, so capture it before acting |
 | `get_message` | `read <mid>` | one message + `was_unread` + mark read |
@@ -396,7 +396,9 @@ it firms up, `idea_to_issue` converts it into a backlog issue (needs
 `issue:write`) and marks the idea `converted`. `list_ideas` / `get_idea` /
 `create_idea` / `update_idea` / `delete_idea` cover CRUD — `scene` is a JSON
 string. CLI: `ideas` / `idea` / `idea-new` / `idea-set` / `idea-del` /
-`idea-promote`.
+`idea-promote`. Lifecycle changes emit `idea.created` / `idea.updated` /
+`idea.deleted` metadata events (id/title/status/project, never the scene or
+summary); refetch the idea when one matters.
 
 Two scene shapes coexist under `scene`:
 

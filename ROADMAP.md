@@ -532,12 +532,13 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   CI bots; consider a generic JSON-mapping profile (path → field) so
   non-Relay-shaped payloads (Alertmanager, Grafana, Uptime Kuma) ingest
   without a shim.
-- **Outbound webhook events**: partially shipped — the catalog now exposes
-  real `github.ci`, `thread.*` and `channel.*` events, accepts the actual
-  `todo.changed` bus type instead of nonexistent `todo.created/updated`,
-  emits the previously advertised `attachment.created`, and drops impossible
-  `project.created`. `idea.*` still needs real idea lifecycle events before
-  it can be cataloged.
+- **Outbound webhook events**: widened — the catalog now exposes real
+  `github.ci`, `thread.*`, `channel.*` and `idea.*` events, accepts the
+  actual `todo.changed` bus type instead of nonexistent
+  `todo.created/updated`, emits the previously advertised
+  `attachment.created`, and drops impossible `project.created`. Idea events
+  cover REST/MCP create, update, conversion and delete, carry metadata only
+  (never scenes or summaries), and require `brief:read` on agent streams.
 - **Slack/Discord import**: last resort — outbound webhooks + inbound
   hooks already bridge most workflows.
 
