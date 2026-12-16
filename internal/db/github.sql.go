@@ -192,7 +192,7 @@ func (q *Queries) GetInstallationByInstallID(ctx context.Context, installationID
 }
 
 const getRepoByFullName = `-- name: GetRepoByFullName :one
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories where installation_id = $1
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories where installation_id = $1
   and owner = $2 and name = $3
 `
 
@@ -214,12 +214,13 @@ func (q *Queries) GetRepoByFullName(ctx context.Context, arg GetRepoByFullNamePa
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
 
 const getRepoByID = `-- name: GetRepoByID :one
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories where id = $1
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories where id = $1
 `
 
 func (q *Queries) GetRepoByID(ctx context.Context, id pgtype.UUID) (Repository, error) {
@@ -234,12 +235,13 @@ func (q *Queries) GetRepoByID(ctx context.Context, id pgtype.UUID) (Repository, 
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
 
 const getRepoForIssue = `-- name: GetRepoForIssue :one
-select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at from repositories r
+select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, r.provider from repositories r
 where r.installation_id = $1
   and r.owner = $2 and r.name = $3
 `
@@ -262,6 +264,7 @@ func (q *Queries) GetRepoForIssue(ctx context.Context, arg GetRepoForIssueParams
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
@@ -278,7 +281,7 @@ func (q *Queries) HasGitHubEvent(ctx context.Context, deliveryID string) (bool, 
 }
 
 const listAllRepos = `-- name: ListAllRepos :many
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories order by owner, name
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories order by owner, name
 `
 
 // every linked repo on the instance — the mirror-reconcile sweep walks them all
@@ -300,6 +303,7 @@ func (q *Queries) ListAllRepos(ctx context.Context) ([]Repository, error) {
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -343,7 +347,7 @@ func (q *Queries) ListInstallationsForWorkspace(ctx context.Context, workspaceID
 }
 
 const listProjectRepos = `-- name: ListProjectRepos :many
-select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at from repositories where project_id = $1 order by owner, name
+select id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider from repositories where project_id = $1 order by owner, name
 `
 
 func (q *Queries) ListProjectRepos(ctx context.Context, projectID pgtype.UUID) ([]Repository, error) {
@@ -364,6 +368,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, projectID pgtype.UUID) (
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -376,7 +381,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, projectID pgtype.UUID) (
 }
 
 const listProjectReposForWorkspace = `-- name: ListProjectReposForWorkspace :many
-select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at from repositories r
+select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, r.provider from repositories r
 join projects p on p.id = r.project_id
 where p.workspace_id = $1
 order by r.owner, r.name
@@ -400,6 +405,7 @@ func (q *Queries) ListProjectReposForWorkspace(ctx context.Context, workspaceID 
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -412,7 +418,7 @@ func (q *Queries) ListProjectReposForWorkspace(ctx context.Context, workspaceID 
 }
 
 const listWorkspaceRepoProjects = `-- name: ListWorkspaceRepoProjects :many
-select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, p.name as project_name, p.key as project_key
+select r.id, r.project_id, r.installation_id, r.owner, r.name, r.default_branch, r.linked_by, r.created_at, r.provider, p.name as project_name, p.key as project_key
 from repositories r
 join projects p on p.id = r.project_id
 where p.workspace_id = $1
@@ -428,6 +434,7 @@ type ListWorkspaceRepoProjectsRow struct {
 	DefaultBranch  string             `json:"default_branch"`
 	LinkedBy       pgtype.UUID        `json:"linked_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Provider       string             `json:"provider"`
 	ProjectName    string             `json:"project_name"`
 	ProjectKey     string             `json:"project_key"`
 }
@@ -452,6 +459,7 @@ func (q *Queries) ListWorkspaceRepoProjects(ctx context.Context, workspaceID pgt
 			&i.DefaultBranch,
 			&i.LinkedBy,
 			&i.CreatedAt,
+			&i.Provider,
 			&i.ProjectName,
 			&i.ProjectKey,
 		); err != nil {
@@ -641,7 +649,7 @@ insert into repositories (project_id, installation_id, owner, name, default_bran
 values ($1, $2, $3, $4,
         $5, $6)
 on conflict (installation_id, owner, name) do update set project_id = excluded.project_id
-returning id, project_id, installation_id, owner, name, default_branch, linked_by, created_at
+returning id, project_id, installation_id, owner, name, default_branch, linked_by, created_at, provider
 `
 
 type UpsertRepoLinkParams struct {
@@ -672,6 +680,7 @@ func (q *Queries) UpsertRepoLink(ctx context.Context, arg UpsertRepoLinkParams) 
 		&i.DefaultBranch,
 		&i.LinkedBy,
 		&i.CreatedAt,
+		&i.Provider,
 	)
 	return i, err
 }
