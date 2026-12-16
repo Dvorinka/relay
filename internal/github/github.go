@@ -337,15 +337,17 @@ func (s *Service) resetClient() {
 }
 
 // clientFor returns the source-control client responsible for a linked
-// repository, selected by the repo's provider column. GitHub is the only
-// implemented provider; GitLab/Bitbucket link cleanly once their clients
-// exist — until then they fail loud with "not implemented" instead of being
-// served GitHub API calls by mistake.
+// repository, selected by the repo's provider column. GitHub is the reference
+// implementation; GitLab and Bitbucket are wired through PAT-backed clients.
 func (s *Service) ClientFor(ctx context.Context, repo db.Repository) (Provider, error) {
 	switch repo.Provider {
 	case "github", "":
 		// Empty provider means a pre-0061 link — treat as GitHub.
 		return s.Client(ctx)
+	case "gitlab":
+		return NewGitLabClient(s.cfg.GitLabToken, s.cfg.GitLabBaseURL), nil
+	case "bitbucket":
+		return NewBitbucketClient(s.cfg.BitbucketToken, s.cfg.BitbucketBaseURL), nil
 	default:
 		return nil, fmt.Errorf("provider %q not implemented", repo.Provider)
 	}
