@@ -212,7 +212,7 @@ func TestCanonicalFlow(t *testing.T) {
 		t.Fatalf("review_mode = %v", agent["review_mode"])
 	}
 	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", agentID, projID),
-		`{"scopes":["project:read","review:read","review:write","message:read","message:write"]}`)
+		`{"scopes":["project:read","review:read","review:write","message:read","message:write","brief:read","brief:write","issue:write"]}`)
 	if code != 200 {
 		t.Fatalf("grant: %d", code)
 	}
@@ -459,6 +459,151 @@ func TestCanonicalFlow(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no attachment.created delivery within 10s")
+	}
+
+	// idea.* is part of the same truthful catalog: REST and MCP mutations
+	// emit lifecycle events, but the payload stays a metadata hint — scenes and
+	// summaries can be large and are fetched by id instead.
+	code, ideaWh := c.call("POST", "/api/projects/"+projID+"/webhooks",
+		fmt.Sprintf(`{"url":%q,"events":["idea.*"]}`, hookReceiver.URL))
+	if code != 201 {
+		t.Fatalf("idea webhook create: %d %v", code, ideaWh)
+	}
+	code, idea := c.call("POST", "/api/projects/"+projID+"/ideas",
+		`{"title":"webhook idea","summary":"not in the event","scene":{"elements":[{"type":"rectangle"}]}}`)
+	if code != 201 {
+		t.Fatalf("idea create: %d %v", code, idea)
+	}
+	ideaID := idea["id"].(string)
+	var ideaEnv struct {
+		Data struct {
+			Idea map[string]any `json:"idea"`
+		} `json:"data"`
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.created" {
+			t.Fatalf("idea create delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil {
+			t.Fatalf("idea create payload: %v", err)
+		}
+		if ideaEnv.Data.Idea["id"] != ideaID || ideaEnv.Data.Idea["title"] != "webhook idea" ||
+			ideaEnv.Data.Idea["status"] != "open" || ideaEnv.Data.Idea["project_id"] != projID {
+			t.Fatalf("idea created payload = %s", d.body)
+		}
+		if _, ok := ideaEnv.Data.Idea["scene"]; ok {
+			t.Fatalf("idea event leaks scene: %s", d.body)
+		}
+		if _, ok := ideaEnv.Data.Idea["summary"]; ok {
+			t.Fatalf("idea event leaks summary: %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no idea.created delivery within 10s")
+	}
+	code, conv := c.call("POST", "/api/ideas/"+ideaID+"/convert", `{"kind":"issue"}`)
+	if code != 201 {
+		t.Fatalf("idea convert: %d %v", code, conv)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.updated" {
+			t.Fatalf("idea convert delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil ||
+			ideaEnv.Data.Idea["status"] != "converted" {
+			t.Fatalf("idea converted payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no conversion idea.updated delivery within 10s")
+	}
+	code, upd := c.call("PATCH", "/api/ideas/"+ideaID,
+		`{"title":"webhook idea v2","status":"archived"}`)
+	if code != 200 {
+		t.Fatalf("idea update: %d %v", code, upd)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.updated" {
+			t.Fatalf("idea update delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil ||
+			ideaEnv.Data.Idea["title"] != "webhook idea v2" ||
+			ideaEnv.Data.Idea["status"] != "archived" {
+			t.Fatalf("idea updated payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no idea.updated delivery within 10s")
+	}
+	code, del := c.call("DELETE", "/api/ideas/"+ideaID, "")
+	if code != 204 {
+		t.Fatalf("idea delete: %d %v", code, del)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "idea.deleted" {
+			t.Fatalf("idea delete delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil || ideaEnv.Data.Idea["id"] != ideaID {
+			t.Fatalf("idea deleted payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no idea.deleted delivery within 10s")
+	}
+
+	// Agent-authored ideas take the MCP path; they must not bypass the event
+	// stream merely because no REST handler was involved.
+	_, env = c.mcp(token, sid, "71", "tools/call", fmt.Sprintf(
+		`{"name":"create_idea","arguments":{"project_id":%q,"title":"agent webhook idea"}}`, projID))
+	mcpIdea := mcpToolResult(t, env)
+	mcpIdeaID := mcpIdea["id"].(string)
+	select {
+	case d = <-received:
+		if d.typ != "idea.created" {
+			t.Fatalf("mcp idea create delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil || ideaEnv.Data.Idea["id"] != mcpIdeaID {
+			t.Fatalf("mcp idea created payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP idea.created delivery within 10s")
+	}
+	_, env = c.mcp(token, sid, "74", "tools/call", fmt.Sprintf(
+		`{"name":"idea_to_issue","arguments":{"idea_id":%q}}`, mcpIdeaID))
+	mcpToolResult(t, env)
+	select {
+	case d = <-received:
+		if d.typ != "idea.updated" {
+			t.Fatalf("mcp idea conversion delivery type = %q", d.typ)
+		}
+		if err := json.Unmarshal(d.body, &ideaEnv); err != nil ||
+			ideaEnv.Data.Idea["status"] != "converted" {
+			t.Fatalf("mcp idea converted payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP conversion idea.updated delivery within 10s")
+	}
+	_, env = c.mcp(token, sid, "72", "tools/call", fmt.Sprintf(
+		`{"name":"update_idea","arguments":{"idea_id":%q,"title":"agent webhook idea v2"}}`, mcpIdeaID))
+	mcpToolResult(t, env)
+	select {
+	case d = <-received:
+		if d.typ != "idea.updated" {
+			t.Fatalf("mcp idea update delivery type = %q", d.typ)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP idea.updated delivery within 10s")
+	}
+	_, env = c.mcp(token, sid, "73", "tools/call", fmt.Sprintf(
+		`{"name":"delete_idea","arguments":{"idea_id":%q}}`, mcpIdeaID))
+	mcpToolResult(t, env)
+	select {
+	case d = <-received:
+		if d.typ != "idea.deleted" {
+			t.Fatalf("mcp idea delete delivery type = %q", d.typ)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no MCP idea.deleted delivery within 10s")
 	}
 
 	// synthetic test event queues through the same path

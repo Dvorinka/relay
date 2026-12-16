@@ -48,6 +48,7 @@ var EventCatalog = []string{
 	"thread.created", "thread.updated", "thread.deleted",
 	"github.ci",
 	"attachment.created",
+	"idea.created", "idea.updated", "idea.deleted",
 	"project.updated",
 }
 

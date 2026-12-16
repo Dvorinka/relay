@@ -38,6 +38,7 @@ import (
 	"github.com/Dvorinka/relay/internal/db"
 	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/github"
+	"github.com/Dvorinka/relay/internal/ideas"
 	"github.com/Dvorinka/relay/internal/journal"
 	"github.com/Dvorinka/relay/internal/localfiles"
 	"github.com/Dvorinka/relay/internal/mentions"
@@ -5121,6 +5122,7 @@ func (s *Service) createIdea(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return errResult(err)
 	}
+	ideas.PublishEvent(s.Bus, "idea.created", i)
 	return jsonResult(ideaJSONMCP(i, "", agent(ctx).Name))
 }
 
@@ -5163,6 +5165,7 @@ func (s *Service) updateIdea(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return errResult(err)
 	}
+	ideas.PublishEvent(s.Bus, "idea.updated", updated)
 	return jsonResult(ideaJSONMCP(updated, i.ProjectKey.String, i.AuthorName))
 }
 
@@ -5181,6 +5184,7 @@ func (s *Service) deleteIdea(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err := s.q.DeleteIdea(ctx, id); err != nil {
 		return errResult(err)
 	}
+	ideas.PublishEvent(s.Bus, "idea.deleted", ideas.GetToIdea(i))
 	return jsonResult(gin.H{"deleted": id})
 }
 
@@ -5222,10 +5226,14 @@ func (s *Service) ideaToIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	_, _ = s.q.CreateIssueConversation(ctx, db.CreateIssueConversationParams{
 		ProjectID: i.ProjectID, IssueID: issue.ID,
 	})
-	_, _ = s.q.UpdateIdea(ctx, db.UpdateIdeaParams{
+	if updated, err := s.q.UpdateIdea(ctx, db.UpdateIdeaParams{
 		ID:     id,
 		Status: pgtype.Text{String: "converted", Valid: true},
-	})
+	}); err == nil {
+		ideas.PublishEvent(s.Bus, "idea.updated", updated)
+	} else {
+		s.log.Warn("mark idea converted", zap.Error(err))
+	}
 	return jsonResult(gin.H{
 		"issue": gin.H{"id": issue.ID, "number": issue.Number},
 	})

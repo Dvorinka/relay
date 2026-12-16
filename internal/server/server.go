@@ -119,6 +119,7 @@ func New(cfg config.Config, log *zap.Logger, pool *pgxpool.Pool, version string)
 	pushSvc := push.NewService(log, pool, cfg)
 	briefSvc := briefs.NewService(log, pool)
 	ideaSvc := ideas.NewService(log, pool)
+	ideaSvc.Bus = hub
 	savedSvc := saved.NewService(log, pool)
 	remSvc := reminders.NewService(log, pool)
 	remSvc.Bus = hub
