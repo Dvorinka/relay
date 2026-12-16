@@ -9,6 +9,7 @@
 //	relay-cli messages <project_id|conversation_id> [--conv <id>] [--limit 30]
 //	relay-cli read <message_id>        (also marks the message read)
 //	relay-cli say <project_id> "text" [--reply <message_id>] [--attach f.png] [--silent]
+//	relay-cli typing <project_id|conversation_id>
 //	relay-cli react <message_id> <emoji>
 //	relay-cli msg-edit <message_id> "new text"
 //	relay-cli msg-del <message_id>
@@ -29,6 +30,7 @@
 //	relay-cli file-read <project_id> <path> [--repo owner/name]
 //	relay-cli gh issues|prs <project_id>
 //	relay-cli gh issue|pr <project_id> <number>
+//	relay-cli gh checks <project_id> <number>
 //	relay-cli search <project_id> "query"
 //	relay-cli reviews <project_id> [--status pending]
 //	relay-cli review <review_id>
@@ -593,6 +595,14 @@ func render(kind string, raw json.RawMessage) {
 				fmt.Sprint(num(m["run_number"])), str(m, "status"),
 				str(m, "conclusion"), str(m, "branch"), str(m, "name"))
 		}
+	case "ghchecks":
+		counts := asMap(top["counts"])
+		fmt.Printf("PR #%v checks: %s  (%v passing, %v pending, %v failing)\n",
+			top["number"], str(top, "state"), counts["passing"], counts["pending"], counts["failing"])
+		for _, it := range rows("checks") {
+			m := asMap(it)
+			fmt.Printf("  %-10s %-28s %s\n", str(m, "state"), str(m, "name"), str(m, "url"))
+		}
 	case "whoami":
 		ws := asMap(top["workspace"])
 		fmt.Printf("%s (@%s)\n", str(top, "name"), str(top, "slug"))
@@ -797,6 +807,7 @@ Chat
   read <message_id>                     show one message + mark it read
   say <project_id|conversation_id> <body|-> [--reply id] [--tags a,b] [--attach f.png] [--silent]
                                               post a message; "-" or --file reads the body from stdin/a file
+  typing <project_id|conversation_id>     broadcast an ephemeral typing indicator
   react <message_id> <emoji>            toggle a reaction
   msg-edit <message_id> <body|->        edit an unread agent message
   msg-del <message_id>                  delete an own unread message
@@ -839,6 +850,7 @@ GitHub
                                               submit a PR review
   gh pr-state <project_id> <num> open|closed  close or reopen a PR
   gh merge <project_id> <num> [merge|squash|rebase]   merge a PR
+  gh checks <project_id> <number>         CI checks on a pull request head
   gh ci <project_id>                    recent workflow runs
   gh rerun <project_id> <run_id>        rerun a workflow run
 
@@ -1144,6 +1156,15 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		}
 		runOK("posted", "send_message", a)
 
+	case "typing":
+		a := map[string]any{}
+		if *flagConv != "" {
+			a["conversation_id"] = *flagConv
+		} else {
+			a["project_id"] = need(args, 1, "project_id or conversation_id")
+		}
+		runOK("typing", "typing", a)
+
 	case "attach":
 		// attach <pid> <file> — standalone upload; the id can later go to
 		// send_message's attachment_ids (--json gives the full object).
@@ -1437,6 +1458,9 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		case "pr":
 			name = "github_get_pr"
 			a["number"] = atoi(need(args, 3, "number"))
+		case "checks":
+			name = "github_pr_checks"
+			a["number"] = atoi(need(args, 3, "number"))
 		case "issue-new":
 			// gh issue-new <pid> <title> [body|-]
 			name = "github_create_issue"
@@ -1533,6 +1557,8 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		switch sub {
 		case "ci":
 			kind = "ghci"
+		case "checks":
+			kind = "ghchecks"
 		case "issue", "pr":
 			kind = "ghdetail"
 		}

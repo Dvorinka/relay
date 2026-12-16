@@ -314,7 +314,7 @@ var readOnlyTools = map[string]bool{
 	"get_brief_policy": true, "list_briefs": true, "get_brief": true,
 	"list_ideas": true, "get_idea": true,
 	"github_list_issues": true, "github_get_issue": true, "github_list_prs": true,
-	"github_get_pr": true, "github_ci_runs": true,
+	"github_get_pr": true, "github_pr_checks": true, "github_ci_runs": true,
 }
 
 // destructiveTools are the real deletes (plus todo_sync, which deletes
@@ -493,6 +493,12 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("client_msg_id", mcp.Description("Agent-generated idempotency key — a duplicate submit returns the original message instead of double-posting")),
 	), s.sendMessage)
 
+	s.addTool(srv, mcp.NewTool("typing",
+		mcp.WithDescription("Broadcast an ephemeral typing indicator in a project or conversation. Nothing is persisted; clients expire it after a few seconds. Call at most once every few seconds while composing a longer answer."),
+		mcp.WithString("project_id"),
+		mcp.WithString("conversation_id"),
+	), s.typing)
+
 	// reply is an alias of send_message (kept for agents that guess the name);
 	// prefer send_message. Same schema, same handler.
 	s.addTool(srv, mcp.NewTool("reply",
@@ -628,6 +634,12 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("project_id", mcp.Required()),
 		mcp.WithNumber("number", mcp.Required()),
 	), s.ghGetPR)
+
+	s.addTool(srv, mcp.NewTool("github_pr_checks",
+		mcp.WithDescription("Read the CI check runs on a pull request's head commit. Returns each check plus a summary state (passing|pending|failing|none) so an agent can decide whether to fix, rerun, or merge without a human relay."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithNumber("number", mcp.Required()),
+	), s.ghPRChecks)
 
 	s.addTool(srv, mcp.NewTool("github_create_issue",
 		mcp.WithDescription("File a new issue on the project's linked GitHub repository. The issue is mirrored onto the project board."),
@@ -2148,6 +2160,34 @@ func issueJSON(i db.Issue, assigneeName pgtype.Text, projectKey string) gin.H {
 	}
 }
 
+// typing broadcasts the same ephemeral event the web composer emits —
+// nothing persists, so absence of the hub is a no-op rather than an error.
+func (s *Service) typing(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cid, toolErr := s.resolveConversationArg(ctx, req)
+	if toolErr != nil {
+		return toolErr, nil
+	}
+	pid, err := s.q.ResolveConversationProject(ctx, cid)
+	if err != nil {
+		return errResult(err)
+	}
+	if err := s.scope(ctx, pid, "message:write"); err != nil {
+		return errResult(err)
+	}
+	if s.Bus != nil {
+		projectID, _ := uuid.FromBytes(pid.Bytes[:])
+		a := agent(ctx)
+		s.Bus.Publish(events.Event{Type: "typing", ProjectID: projectID,
+			Data: map[string]any{
+				"conversation_id": cid.String(),
+				"user": map[string]any{
+					"id": a.ID.String(), "name": a.Name, "kind": "agent",
+				},
+			}})
+	}
+	return jsonResult(gin.H{"ok": true})
+}
+
 func (s *Service) sendMessage(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var cid pgtype.UUID
 	var pid pgtype.UUID
@@ -3463,6 +3503,75 @@ func (s *Service) ghGetPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		return errResult(err)
 	}
 	return jsonResult(ghPRJSON(*p, r.Owner+"/"+r.Name))
+}
+
+// checkRunsState collapses GitHub's status/conclusion matrix into the one
+// answer an autonomous agent needs: can I proceed, wait, or fix CI first?
+func checkRunsState(checks []github.CheckRun) string {
+	if len(checks) == 0 {
+		return "none"
+	}
+	pending := false
+	for _, c := range checks {
+		if c.Status != "completed" {
+			pending = true
+			continue
+		}
+		switch c.Conclusion {
+		case "failure", "timed_out", "cancelled", "action_required":
+			return "failing"
+		}
+	}
+	if pending {
+		return "pending"
+	}
+	return "passing"
+}
+
+func (s *Service) ghPRChecks(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	r, err := s.ghRepo(ctx, req)
+	if err != nil {
+		return errResult(err)
+	}
+	num := req.GetInt("number", 0)
+	if num < 1 {
+		return mcp.NewToolResultError("number required"), nil
+	}
+	cli, err := s.ghClient(ctx)
+	if err != nil {
+		return errResult(err)
+	}
+	pr, err := cli.GetPR(ctx, r.InstallationID, r.Owner, r.Name, num)
+	if err != nil {
+		return errResult(err)
+	}
+	checks, err := cli.ListCheckRuns(ctx, r.InstallationID, r.Owner, r.Name, pr.Head.SHA)
+	if err != nil {
+		return errResult(err)
+	}
+	outChecks := make([]gin.H, 0, len(checks))
+	counts := gin.H{"total": len(checks), "passing": 0, "pending": 0, "failing": 0}
+	for _, ch := range checks {
+		state := "passing"
+		if ch.Status != "completed" {
+			state = "pending"
+		} else {
+			switch ch.Conclusion {
+			case "failure", "timed_out", "cancelled", "action_required":
+				state = "failing"
+			}
+		}
+		counts[state] = counts[state].(int) + 1
+		outChecks = append(outChecks, gin.H{
+			"name": ch.Name, "status": ch.Status, "conclusion": ch.Conclusion,
+			"state": state, "url": ch.HTMLURL,
+		})
+	}
+	return jsonResult(gin.H{
+		"number": pr.Number, "repo": r.Owner + "/" + r.Name,
+		"head_sha": pr.Head.SHA, "head": pr.Head.Ref,
+		"state": checkRunsState(checks), "counts": counts, "checks": outChecks,
+	})
 }
 
 // ghRepoWrite is ghRepo with the write scope — all GitHub mutations ride it.

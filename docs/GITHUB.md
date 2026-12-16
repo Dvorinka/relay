@@ -32,7 +32,7 @@ only — see [Development fallback](#development-fallback).
   `review`, merged in `done`, closed in `cancelled`; GitHub labels are
   imported with their colors. Re-runs refresh in place — no duplicates.
 - **MCP tools** — read: `github_list_issues`, `github_get_issue`,
-  `github_list_prs`, `github_get_pr`, `github_ci_runs` under `issue:read`.
+  `github_list_prs`, `github_get_pr`, `github_pr_checks`, `github_ci_runs` under `issue:read`.
   Write: `github_create_issue`, `github_create_pr`, `github_comment`,
   `github_review_pr`, `github_pr_state`, `github_merge_pr`, `github_rerun`
   under `issue:write`. Created issues/PRs are mirrored onto the board;
@@ -45,6 +45,12 @@ only — see [Development fallback](#development-fallback).
   rebase (`POST /api/projects/:id/github/pull/merge`). GitHub runs the
   merge itself and enforces branch protection, required checks, and
   reviews; Relay reports back whatever GitHub decided.
+- **Review verdict mirroring** — when an agent review links a GitHub pull
+  request (`links: [{label, url}]` in `submit_review`), a human verdict in
+  Relay submits the matching GitHub review (`APPROVE` or
+  `REQUEST_CHANGES`) as the app installation. If GitHub refuses a native
+  review — for example because the app authored the PR — Relay degrades
+  to an explicit PR comment carrying the verdict instead of dropping it.
 
 ## Setup (once per instance)
 

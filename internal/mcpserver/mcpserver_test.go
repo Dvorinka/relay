@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	relaygithub "github.com/Dvorinka/relay/internal/github"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -91,8 +92,10 @@ func TestToolAnns(t *testing.T) {
 		{"todo_list", true, false, false},
 		{"ops_summary", true, false, false},
 		{"github_list_prs", true, false, true},
+		{"github_pr_checks", true, false, true},
 		{"github_merge_pr", false, false, true},
 		{"send_message", false, false, false},
+		{"typing", false, false, false},
 		{"reply", false, false, false},
 		{"edit_message", false, false, false},
 		{"idea_to_issue", false, false, false}, // transform, not a delete
@@ -219,3 +222,23 @@ func TestAuthorizeAndRateLimitHTTPStatuses(t *testing.T) {
 		t.Fatalf("unexpected 429 body: %s (%v)", w2.Body.String(), err)
 	}
 }
+
+func TestCheckRunsState(t *testing.T) {
+	cases := []struct {
+		name   string
+		checks []relaygithub.CheckRun
+		want   string
+	}{
+		{"none", nil, "none"},
+		{"passing", []relaygithub.CheckRun{{Status: "completed", Conclusion: "success"}, {Status: "completed", Conclusion: "skipped"}}, "passing"},
+		{"pending", []relaygithub.CheckRun{{Status: "completed", Conclusion: "success"}, {Status: "in_progress"}}, "pending"},
+		{"failure wins over pending", []relaygithub.CheckRun{{Status: "in_progress"}, {Status: "completed", Conclusion: "failure"}}, "failing"},
+		{"timeout counts as failing", []relaygithub.CheckRun{{Status: "completed", Conclusion: "timed_out"}}, "failing"},
+	}
+	for _, tc := range cases {
+		if got := checkRunsState(tc.checks); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+

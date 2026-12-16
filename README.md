@@ -218,14 +218,14 @@ Tools: `get_guide`, `whoami`, `activity`, `list_projects`, `get_project`,
 `list_conversations`, `get_messages`, `get_message`, `get_attachment`,
 `search_messages`, `list_issues`, `get_issue`, `list_unread`, `inbox`,
 `await_message`, `ops_summary`, `send_message` (+ the `reply` alias),
-`edit_message`, `delete_message`, `create_thread`, `forward_message`,
+`typing`, `edit_message`, `delete_message`, `create_thread`, `forward_message`,
 `pin_message`, `list_pins`, `react_to_message`, `set_avatar`,
 `create_issue`, `update_issue`, `mark_message_read`, `list_mentionables`,
 `request_input`, `resolve_input`, `work_start`, `work_stop`,
 `todo_list`, `todo_add`, `todo_update`, `todo_delete`, `todo_sync`,
 `list_project_files`, `read_project_file`, `upload_attachment`,
 `github_list_issues`, `github_get_issue`, `github_list_prs`,
-`github_get_pr`, `github_ci_runs`, `github_create_issue`,
+`github_get_pr`, `github_pr_checks`, `github_ci_runs`, `github_create_issue`,
 `github_create_pr`, `github_comment`, `github_review_pr`,
 `github_pr_state`, `github_merge_pr`, `github_rerun`,
 `submit_review`, `list_reviews`, `get_review`,
@@ -239,7 +239,9 @@ When an agent finishes work it files a review in the project's **Reviews**
 tab — the same card every time: what changed, per-file notes, decisions it
 made autonomously, what you need to do (new env vars, migrations, deploy
 steps, CI changes), and how to verify. You approve it or send it back with
-a note; the agent sees your verdict over MCP.
+a note; the agent sees your verdict over MCP. When the review links a GitHub
+pull request, Relay also mirrors the verdict back as a GitHub PR review (or a
+comment when GitHub refuses a native review, for example on the app's own PRs).
 
 Pending reviews surface everywhere you'd look: the **Inbox** lists them
 across all your workspaces, issue pages show linked reviews inline, and the
