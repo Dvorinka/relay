@@ -60,9 +60,8 @@ func TestMergePR(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	old := apiBase
-	apiBase = srv.URL
-	defer func() { apiBase = old }()
+	restoreAPI := SetAPIBaseForTest(srv.URL)
+	defer restoreAPI()
 
 	cli := NewPATClient("tok")
 	res, err := cli.MergePR(context.Background(), 0, "o", "r", 42, "squash", "t", "m")
@@ -96,9 +95,8 @@ func TestRecentlyLists(t *testing.T) {
 		_, _ = fmt.Fprint(w, `[{"number":3,"title":"pr","state":"closed","merged_at":"2026-01-01T00:00:00Z"}]`)
 	}))
 	defer srv.Close()
-	old := apiBase
-	apiBase = srv.URL
-	defer func() { apiBase = old }()
+	restoreAPI := SetAPIBaseForTest(srv.URL)
+	defer restoreAPI()
 
 	cli := NewPATClient("tok")
 	issues, err := cli.ListIssuesRecently(context.Background(), 0, "o", "r")

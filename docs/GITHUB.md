@@ -25,7 +25,9 @@ only — see [Development fallback](#development-fallback).
   `/pull/N` link). Edits, closes, merges, and reopens on GitHub update the
   mirrored issue. A reconcile sweep re-pulls every linked repo's recent
   activity at boot and every 10 min, so a missed webhook self-heals instead
-  of leaving a stale mirror.
+  of leaving a stale mirror. Sweeps run outside the live-webhook critical
+  section and writes are ordered by GitHub's `updated_at`, so a slow API call
+  cannot starve webhook delivery or overwrite a fresher mirror row.
 - **Bulk import** — Development tab → **Import issues & PRs** (or
   `POST /api/projects/:id/github/import`) pulls the full history:
   `state=all`, paginated, capped at 500 per kind per repo. Open PRs land in
