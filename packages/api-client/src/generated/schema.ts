@@ -2601,6 +2601,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{id}/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Online and channel-viewing presence inside one project
+         * @description Online means at least one open /events stream. viewing maps user id to the conversation ids their live tabs currently view in this project. The data is ephemeral, memory-only, project-scoped, and never includes message content.
+         */
+        get: operations["projectPresence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/presence/viewing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Heartbeat or clear the caller's channel-viewing presence
+         * @description viewer_id is a client-generated tab identifier (8-80 chars). Send the current conversation_id at least once every 45 seconds while viewing; send null or an empty string to clear. One user may have several live viewer sessions. State changes fan out as presence.viewing SSE frames carrying only user and conversation ids.
+         */
+        post: operations["setViewingPresence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reminders": {
         parameters: {
             query?: never;
@@ -3557,6 +3601,14 @@ export interface components {
             token: string;
             mcp_url: string;
             api_url: string;
+        };
+        ProjectPresence: {
+            /** @description Project-visible users with at least one open event stream */
+            online: string[];
+            /** @description user id -> conversation ids currently open in live tabs */
+            viewing: {
+                [key: string]: string[];
+            };
         };
         ProjectOverview: {
             project: components["schemas"]["Project"];
@@ -9503,6 +9555,67 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    projectPresence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project presence snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPresence"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setViewingPresence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    viewer_id: string;
+                    /** Format: uuid */
+                    conversation_id: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Viewing heartbeat accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        /** @description seconds before the heartbeat expires */
+                        expires_in: number;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     listReminders: {

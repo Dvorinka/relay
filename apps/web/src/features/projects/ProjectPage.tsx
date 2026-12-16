@@ -58,7 +58,14 @@ import { subscribe } from "../../lib/events";
 import { initials } from "../../lib/text";
 import { timeAgo } from "../../lib/time";
 import { useProjects } from "../../stores/projects";
-import { isOnline } from "../../stores/presence";
+import {
+  clearPresenceTarget,
+  isOnline,
+  presenceLoaded,
+  refreshProjectPresence,
+  setPresenceTarget,
+  viewingForUser,
+} from "../../stores/presence";
 import { useSession } from "../../stores/session";
 import { RepoPicker } from "../../components/RepoPicker";
 import { Conversation } from "../conversations/Conversation";
@@ -834,6 +841,7 @@ function SearchResultsView(props: {
 
 function ContextRail(props: {
   project: Project;
+  mainConversationId: string | undefined;
   onOpenView: (v: View) => void;
 }) {
   const session = useSession();
@@ -862,6 +870,13 @@ function ContextRail(props: {
     () => props.project.workspace_id,
     async (id) => (await api.listWorkspaceMembers(id)).members,
   );
+  const [channels] = createResource(
+    () => props.project.id,
+    async (id) => (await api.listChannels(id)).channels,
+  );
+  createEffect(() => {
+    void refreshProjectPresence(props.project.id);
+  });
 
   const [agents, { refetch: refetchAgents }] = createResource(
     () => props.project.id,
@@ -916,6 +931,22 @@ function ContextRail(props: {
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, 3),
   );
+
+  const offline = (userId: string | undefined) =>
+    !net.isLocal() && presenceLoaded() && !isOnline(userId);
+  const conversationLabel = (id: string) => {
+    if (props.mainConversationId === id) return "project chat";
+    const ch = (channels.latest ?? []).find((c) => c.id === id);
+    return ch?.name ? `#${ch.name}` : "a conversation";
+  };
+  const viewingLabel = (userId: string) => {
+    const labels = [
+      ...new Set(viewingForUser(props.project.id, userId).map(conversationLabel)),
+    ];
+    if (labels.length === 0) return "";
+    if (labels.length === 1) return `viewing ${labels[0]}`;
+    return `viewing ${labels[0]} +${labels.length - 1}`;
+  };
 
   // Rail width + collapse persist across sessions. Collapsed keeps a thin
   // icon strip with per-section counts instead of hiding outright.
@@ -1231,7 +1262,9 @@ function ContextRail(props: {
               <button
                 type="button"
                 onClick={() => openProfile(m.user.id, "user")}
-                class="flex items-center gap-2.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-hover"
+                class={`flex items-center gap-2.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-hover ${
+                  offline(m.user.id) ? "opacity-55" : ""
+                }`}
               >
                 <span class="relative shrink-0">
                   <Avatar.Root class="flex h-6 w-6 items-center justify-center rounded-full bg-surface">
@@ -1248,10 +1281,19 @@ function ContextRail(props: {
                     <span class="absolute -bottom-px -right-px h-2 w-2 rounded-full border border-surface bg-emerald-500" />
                   </Show>
                 </span>
-                <span class="min-w-0 flex-1 truncate text-[12.5px]">
-                  {m.user.name}
-                  <Show when={m.user.id === session.user()?.id}>
-                    <span class="text-muted"> (you)</span>
+                <span class="min-w-0 flex-1 text-[12.5px]">
+                  <span class="block truncate">
+                    {m.user.name}
+                    <Show when={m.user.id === session.user()?.id}>
+                      <span class="text-muted"> (you)</span>
+                    </Show>
+                  </span>
+                  <Show when={viewingLabel(m.user.id)}>
+                    {(label) => (
+                      <span class="block truncate text-[10.5px] leading-tight text-accent">
+                        {label()}
+                      </span>
+                    )}
                   </Show>
                 </span>
                 <Show when={m.role !== "member"}>
@@ -1771,11 +1813,43 @@ export default function ProjectPage() {
   );
 
   const [channelCopied, setChannelCopied] = createSignal(false);
+  const [projectConv] = createResource(
+    () => params.projectId,
+    (id) => api.projectConversation(id),
+  );
+
+  // The main chat is a viewed channel for presence purposes just like a
+  // named channel. Keep the target reactive; because the viewer key is per
+  // tab, asserting a new project conversation replaces the old one server-side.
+  let viewingTarget: { projectId: string; conversationId: string } | undefined;
+  createEffect(() => {
+    const convId = projectConv()?.id;
+    const next = convId
+      ? { projectId: params.projectId, conversationId: convId }
+      : undefined;
+    if (viewingTarget && !next) {
+      clearPresenceTarget(viewingTarget.projectId, viewingTarget.conversationId);
+    }
+    if (
+      next &&
+      (!viewingTarget ||
+        viewingTarget.projectId !== next.projectId ||
+        viewingTarget.conversationId !== next.conversationId)
+    ) {
+      setPresenceTarget(next.projectId, next.conversationId);
+    }
+    viewingTarget = next;
+  });
+  onCleanup(() => {
+    if (viewingTarget) {
+      clearPresenceTarget(viewingTarget.projectId, viewingTarget.conversationId);
+    }
+  });
 
   // The project's own conversation id is the channel id agents address —
   // copy it so the user can paste it straight into an agent's harness.
   async function copyChannelId() {
-    const conv = await api.projectConversation(params.projectId);
+    const conv = projectConv() ?? (await api.projectConversation(params.projectId));
     if (await copyText(conv.id)) {
       setChannelCopied(true);
       setTimeout(() => setChannelCopied(false), 1500);
@@ -1921,7 +1995,11 @@ export default function ProjectPage() {
       <Show when={project()} keyed>
         {(p) => (
           <div class="hidden lg:block">
-            <ContextRail project={p} onOpenView={openView} />
+            <ContextRail
+              project={p}
+              mainConversationId={projectConv()?.id}
+              onOpenView={openView}
+            />
           </div>
         )}
       </Show>

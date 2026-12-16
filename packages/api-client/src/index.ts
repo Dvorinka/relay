@@ -123,6 +123,7 @@ export type PendingReviewItem = NonNullable<
 export type WebhookSubscription = components["schemas"]["WebhookSubscription"];
 export type InboundHook = components["schemas"]["InboundHook"];
 export type InboundPayloadMap = components["schemas"]["InboundPayloadMap"];
+export type ProjectPresence = components["schemas"]["ProjectPresence"];
 export type StatusDef = components["schemas"]["StatusDef"];
 export type SavedFilter = components["schemas"]["SavedFilter"];
 export type Brief = components["schemas"]["Brief"];
@@ -783,6 +784,17 @@ export function createClient(
     unfurl: (url: string) =>
       request<UnfurlResult>(`/api/unfurl?url=${encodeURIComponent(url)}`),
     presence: () => request<{ online: string[] }>("/api/me/presence"),
+    projectPresence: (projectId: string) =>
+      request<ProjectPresence>(`/api/projects/${projectId}/presence`),
+    setPresenceViewing: (
+      projectId: string,
+      viewerId: string,
+      conversationId: string | null,
+    ) =>
+      post<{ ok: boolean; expires_in: number }>(
+        `/api/projects/${projectId}/presence/viewing`,
+        { viewer_id: viewerId, conversation_id: conversationId },
+      ),
     forwardMessage: (messageId: string, projectId: string) =>
       post<{ message: Message }>(`/api/messages/${messageId}/forward`, {
         project_id: projectId,

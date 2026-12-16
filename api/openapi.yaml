@@ -4313,6 +4313,67 @@ paths:
                     type: array
                     items: { type: string, format: uuid }
 
+  /api/projects/{id}/presence:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: projectPresence
+      summary: Online and channel-viewing presence inside one project
+      description: >-
+        Online means at least one open /events stream. viewing maps user id
+        to the conversation ids their live tabs currently view in this
+        project. The data is ephemeral, memory-only, project-scoped, and never
+        includes message content.
+      tags: [realtime]
+      responses:
+        "200":
+          description: Project presence snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectPresence" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/projects/{id}/presence/viewing:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: setViewingPresence
+      summary: Heartbeat or clear the caller's channel-viewing presence
+      description: >-
+        viewer_id is a client-generated tab identifier (8-80 chars). Send the
+        current conversation_id at least once every 45 seconds while viewing;
+        send null or an empty string to clear. One user may have several live
+        viewer sessions. State changes fan out as presence.viewing SSE frames
+        carrying only user and conversation ids.
+      tags: [realtime]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewer_id, conversation_id]
+              properties:
+                viewer_id: { type: string, minLength: 8, maxLength: 80 }
+                conversation_id:
+                  type: [string, "null"]
+                  format: uuid
+      responses:
+        "200":
+          description: Viewing heartbeat accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, expires_in]
+                properties:
+                  ok: { type: boolean }
+                  expires_in: { type: integer, description: "seconds before the heartbeat expires" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/reminders:
     get:
       operationId: listReminders
@@ -5492,6 +5553,21 @@ components:
         token: { type: string, description: "rly_... - shown once" }
         mcp_url: { type: string }
         api_url: { type: string }
+
+    ProjectPresence:
+      type: object
+      required: [online, viewing]
+      properties:
+        online:
+          type: array
+          items: { type: string, format: uuid }
+          description: "Project-visible users with at least one open event stream"
+        viewing:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string, format: uuid }
+          description: "user id -> conversation ids currently open in live tabs"
 
     ProjectOverview:
       type: object

@@ -1,4 +1,4 @@
-import { createResource, createSignal, Show } from "solid-js";
+import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { useNavigate, useParams } from "@solidjs/router";
 import type { Channel, Conversation as ApiConversation } from "@relay/api-client";
 import { api } from "../../lib/api";
@@ -25,6 +25,7 @@ import { Conversation } from "../conversations/Conversation";
 import { IntakeGuide } from "./IntakeGuide";
 import { EmailAlerts } from "./EmailAlerts";
 import { OpsBar } from "../../components/OpsBar";
+import { clearPresenceTarget, setPresenceTarget } from "../../stores/presence";
 
 // ChannelPage renders one persistent side channel: the same message surface
 // as the project chat, headed by channel controls (rename, agent access,
@@ -52,6 +53,30 @@ export default function ChannelPage() {
   onCleanup(unsub);
 
   const channel = () => channels()?.find((c) => c.id === params.channelId);
+
+  // Assert this channel as the tab's viewing target for project presence.
+  // Params are reactive; because the viewer key is per tab, asserting the new
+  // channel atomically replaces the old one server-side.
+  let viewingTarget: { projectId: string; conversationId: string } | undefined;
+  createEffect(() => {
+    const next = {
+      projectId: params.projectId,
+      conversationId: params.channelId,
+    };
+    if (
+      !viewingTarget ||
+      viewingTarget.projectId !== next.projectId ||
+      viewingTarget.conversationId !== next.conversationId
+    ) {
+      setPresenceTarget(next.projectId, next.conversationId);
+    }
+    viewingTarget = next;
+  });
+  onCleanup(() => {
+    if (viewingTarget) {
+      clearPresenceTarget(viewingTarget.projectId, viewingTarget.conversationId);
+    }
+  });
 
   const [renaming, setRenaming] = createSignal(false);
   const [draft, setDraft] = createSignal("");
