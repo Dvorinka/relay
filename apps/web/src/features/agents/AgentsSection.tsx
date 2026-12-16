@@ -43,6 +43,7 @@ const ALL_SCOPES: AgentScope[] = [
   "file:read",
   "brief:read",
   "brief:write",
+  "channel:write",
 ];
 
 // Mirrors agents.DefaultInviteScopes on the server.

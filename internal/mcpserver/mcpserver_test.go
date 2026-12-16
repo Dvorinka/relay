@@ -90,6 +90,7 @@ func TestToolAnns(t *testing.T) {
 		{"github_merge_pr", false, false, true},
 		{"send_message", false, false, false},
 		{"typing", false, false, false},
+		{"create_channel", false, false, false},
 		{"reply", false, false, false},
 		{"edit_message", false, false, false},
 		{"idea_to_issue", false, false, false}, // transform, not a delete

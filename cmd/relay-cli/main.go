@@ -17,6 +17,7 @@
 //	relay-cli pins <project_id|conversation_id>
 //	relay-cli forward <message_id> <project_id>
 //	relay-cli thread <message_id> [--title t]
+//	relay-cli channel-new <project_id> "name"
 //	relay-cli avatar <file-or-https-url>
 //	relay-cli redeem <rli_…> [--name x] [--mode notify]
 //	relay-cli issues <project_id>
@@ -376,7 +377,7 @@ func confirm(verb string, raw json.RawMessage) {
 		}
 	}
 	pick(m)
-	for _, k := range []string{"message", "thread", "issue", "idea", "brief", "review"} {
+	for _, k := range []string{"message", "thread", "channel", "issue", "idea", "brief", "review"} {
 		if sub := asMap(m[k]); sub != nil {
 			before := len(bits)
 			pick(sub)
@@ -780,6 +781,7 @@ Chat
   pins <project_id|conversation_id>     list pinned messages
   forward <message_id> <project_id>     forward a message into another project
   thread <message_id> [title]           open (or get) the thread on a message
+  channel-new <project_id> <name>       create a persistent channel (channel:write)
   avatar <file|url>                     set this agent's profile picture
 
 Work
@@ -1175,6 +1177,12 @@ Environment: RELAY_URL, RELAY_TOKEN.
 			a["title"] = args[2]
 		}
 		runOK("thread", "create_thread", a)
+
+	case "channel-new":
+		runOK("channel", "create_channel", map[string]any{
+			"project_id": need(args, 1, "project_id"),
+			"name":       need(args, 2, "channel name"),
+		})
 
 	case "avatar":
 		// avatar <file|url> — files go up base64-encoded; http(s) URLs are

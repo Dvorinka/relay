@@ -206,21 +206,28 @@ func (q *Queries) CopyMessageAttachments(ctx context.Context, arg CopyMessageAtt
 }
 
 const createChannel = `-- name: CreateChannel :one
-insert into conversations (project_id, kind, title, created_by_user)
-values ($1, 'channel', $2, $3)
+insert into conversations (project_id, kind, title, created_by_user, created_by_agent)
+values ($1, 'channel', $2,
+        $3, $4)
 on conflict (project_id, lower(title)) where kind = 'channel' do nothing
 returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
 `
 
 type CreateChannelParams struct {
-	ProjectID     pgtype.UUID `json:"project_id"`
-	Title         pgtype.Text `json:"title"`
-	CreatedByUser pgtype.UUID `json:"created_by_user"`
+	ProjectID      pgtype.UUID `json:"project_id"`
+	Title          pgtype.Text `json:"title"`
+	CreatedByUser  pgtype.UUID `json:"created_by_user"`
+	CreatedByAgent pgtype.UUID `json:"created_by_agent"`
 }
 
 // named side conversation inside a project; name is unique per project
 func (q *Queries) CreateChannel(ctx context.Context, arg CreateChannelParams) (Conversation, error) {
-	row := q.db.QueryRow(ctx, createChannel, arg.ProjectID, arg.Title, arg.CreatedByUser)
+	row := q.db.QueryRow(ctx, createChannel,
+		arg.ProjectID,
+		arg.Title,
+		arg.CreatedByUser,
+		arg.CreatedByAgent,
+	)
 	var i Conversation
 	err := row.Scan(
 		&i.ID,
