@@ -220,6 +220,7 @@ type Issue struct {
 	GithubUrl       pgtype.Text        `json:"github_url"`
 	GithubAuthor    pgtype.Text        `json:"github_author"`
 	GithubAvatarUrl pgtype.Text        `json:"github_avatar_url"`
+	GithubUpdatedAt pgtype.Timestamptz `json:"github_updated_at"`
 }
 
 type IssueActivity struct {

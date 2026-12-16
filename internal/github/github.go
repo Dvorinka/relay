@@ -27,6 +27,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
@@ -54,6 +55,10 @@ type Service struct {
 	// dispatchMu serializes webhook processing: GitHub delivers resource events
 	// in order, and concurrent handlers would race read-modify-write.
 	dispatchMu sync.Mutex
+	// reconcileMu only prevents overlapping sweeps. It must not serialize
+	// against dispatchMu: reconcile waits on GitHub's network, while live
+	// webhooks are fresher and must not queue behind that network time.
+	reconcileMu sync.Mutex
 
 	// pendingInstalls records which workspace last asked for the install
 	// URL — the only hint available when an installation.created webhook
@@ -233,7 +238,7 @@ func (s *Service) handleCallback(c *gin.Context) {
 		return
 	}
 	req, _ := http.NewRequestWithContext(c.Request.Context(), "POST",
-		apiBase+"/app-manifests/"+code+"/conversions", nil)
+		apiBaseURL()+"/app-manifests/"+code+"/conversions", nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1863,27 +1868,29 @@ type webhookPayload struct {
 		} `json:"owner"`
 	} `json:"repository"`
 	Issue *struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		State   string `json:"state"`
-		NodeID  string `json:"node_id"`
-		HTMLURL string `json:"html_url"`
-		User    struct {
+		Number    int       `json:"number"`
+		Title     string    `json:"title"`
+		Body      string    `json:"body"`
+		State     string    `json:"state"`
+		NodeID    string    `json:"node_id"`
+		HTMLURL   string    `json:"html_url"`
+		UpdatedAt time.Time `json:"updated_at"`
+		User      struct {
 			Login     string `json:"login"`
 			AvatarURL string `json:"avatar_url"`
 		} `json:"user"`
 	} `json:"issue"`
 	PullRequest *struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		State   string `json:"state"`
-		Merged  bool   `json:"merged"`
-		Draft   bool   `json:"draft"`
-		NodeID  string `json:"node_id"`
-		HTMLURL string `json:"html_url"`
-		User    struct {
+		Number    int       `json:"number"`
+		Title     string    `json:"title"`
+		Body      string    `json:"body"`
+		State     string    `json:"state"`
+		Merged    bool      `json:"merged"`
+		Draft     bool      `json:"draft"`
+		NodeID    string    `json:"node_id"`
+		HTMLURL   string    `json:"html_url"`
+		UpdatedAt time.Time `json:"updated_at"`
+		User      struct {
 			Login     string `json:"login"`
 			AvatarURL string `json:"avatar_url"`
 		} `json:"user"`
@@ -2049,17 +2056,18 @@ func (s *Service) onIssue(ctx context.Context, p webhookPayload) {
 		nodeID: p.Issue.NodeID,
 		status: issueStatus(p.Issue.State),
 		author: p.Issue.User.Login, avatarURL: p.Issue.User.AvatarURL,
+		updatedAt: p.Issue.UpdatedAt,
 	}
-	_, created, _, err := s.upsertGitHub(ctx, repo, item)
+	id, created, _, err := s.upsertGitHub(ctx, repo, item)
 	if err != nil {
 		s.log.Warn("mirror issue", zap.Error(err))
 		return
 	}
 	if created {
-		s.ghActivity(ctx, item.issueID, "github_mirrored",
+		s.ghActivity(ctx, id, "github_mirrored",
 			fmt.Sprintf(`{"repo":"%s","number":%d,"state":%q}`, repo.Owner+"/"+repo.Name, p.Issue.Number, p.Issue.State))
 	}
-	s.publishIssue(repo.ProjectID, item.issueID, created)
+	s.publishIssue(repo.ProjectID, id, created)
 }
 
 // publishIssue tells live lists about external GitHub activity (webhook
@@ -2087,10 +2095,10 @@ type importItem struct {
 	state     string // raw GitHub state: open|closed|merged
 	url       string
 	nodeID    string
-	status    string      // mapped Relay status
-	author    string      // GitHub login of whoever filed it
-	avatarURL string      // their avatar — hotlinked, never stored
-	issueID   pgtype.UUID // filled by upsertGitHub
+	status    string    // mapped Relay status
+	author    string    // GitHub login of whoever filed it
+	avatarURL string    // their avatar — hotlinked, never stored
+	updatedAt time.Time // GitHub source timestamp used for stale-write protection
 }
 
 // issueStatus maps a GitHub issue state onto a Relay status.
@@ -2116,6 +2124,10 @@ func prStatus(state string, merged, draft bool) string {
 	}
 }
 
+func pgTime(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t, Valid: !t.IsZero()}
+}
+
 // upsertGitHub creates or refreshes the Relay issue mirroring one GitHub
 // object. Returns the issue id, whether the row was created, and whether
 // any mirrored field moved — reconcile leans on `changed` to broadcast
@@ -2129,7 +2141,7 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 		if err != nil {
 			return pgtype.UUID{}, false, false, err
 		}
-		row, err := s.q.CreateGitHubIssue(ctx, db.CreateGitHubIssueParams{
+		row, createErr := s.q.CreateGitHubIssue(ctx, db.CreateGitHubIssueParams{
 			ProjectID: repo.ProjectID, Number: n,
 			Title: in.title, Description: truncate(in.body, 40000),
 			Status: in.status,
@@ -2140,14 +2152,25 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 			GhUrl:       pgtype.Text{String: in.url, Valid: in.url != ""},
 			GhAuthor:    pgtype.Text{String: in.author, Valid: in.author != ""},
 			GhAvatarUrl: pgtype.Text{String: in.avatarURL, Valid: in.avatarURL != ""},
+			GhUpdatedAt: pgTime(in.updatedAt),
+		})
+		if createErr == nil {
+			return row.ID, true, true, nil
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(createErr, &pgErr) || pgErr.Code != "23505" {
+			return pgtype.UUID{}, false, false, createErr
+		}
+		// A webhook and a reconcile sweep can now race the first mirror of the
+		// same object. The loser must merge into the winner's row, not drop the
+		// event on the floor.
+		existing, err = s.q.FindIssueByGitHub(ctx, db.FindIssueByGitHubParams{
+			RepoID: repo.ID, Number: pgtype.Int4{Int32: int32(in.number), Valid: true},
 		})
 		if err != nil {
 			return pgtype.UUID{}, false, false, err
 		}
-		in.issueID = row.ID
-		return row.ID, true, true, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return pgtype.UUID{}, false, false, err
 	}
 	desc := truncate(in.body, 40000)
@@ -2159,11 +2182,17 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 		existing.Description == desc &&
 		existing.GithubState.String == in.state && existing.GithubUrl.String == in.url &&
 		!authorMoved && !avatarMoved {
+		// Even when no mirrored field moved, the source object may have advanced
+		// (comments, labels, metadata Relay does not mirror). Advance only the
+		// source version so a later older snapshot is still rejected.
+		if !in.updatedAt.IsZero() {
+			if err := s.q.TouchGitHubIssueSource(ctx, db.TouchGitHubIssueSourceParams{
+				ID: existing.ID, GhUpdatedAt: pgTime(in.updatedAt),
+			}); err != nil {
+				return existing.ID, false, false, err
+			}
+		}
 		return existing.ID, false, false, nil
-	}
-	if existing.Status != in.status {
-		s.ghActivity(ctx, existing.ID, "github_state",
-			fmt.Sprintf(`{"number":%d,"state":%q}`, in.number, in.state))
 	}
 	row, err := s.q.UpdateGitHubIssue(ctx, db.UpdateGitHubIssueParams{
 		ID:          existing.ID,
@@ -2174,7 +2203,16 @@ func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in impor
 		GhUrl:       pgtype.Text{String: in.url, Valid: in.url != ""},
 		GhAuthor:    pgtype.Text{String: in.author, Valid: in.author != ""},
 		GhAvatarUrl: pgtype.Text{String: in.avatarURL, Valid: in.avatarURL != ""},
+		GhUpdatedAt: pgTime(in.updatedAt),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The SQL compare-and-update lost to a newer mirrored timestamp.
+		return existing.ID, false, false, nil
+	}
+	if err == nil && existing.Status != in.status {
+		s.ghActivity(ctx, existing.ID, "github_state",
+			fmt.Sprintf(`{"number":%d,"state":%q}`, in.number, in.state))
+	}
 	return row.ID, false, true, err
 }
 
@@ -2187,6 +2225,7 @@ func (s *Service) MirrorIssue(ctx context.Context, repo db.Repository, i GHIssue
 		state: i.State, url: i.HTMLURL, nodeID: i.NodeID,
 		status: issueStatus(i.State),
 		author: i.User.Login, avatarURL: i.User.AvatarURL,
+		updatedAt: i.UpdatedAt,
 	})
 	return id, err
 }
@@ -2198,6 +2237,7 @@ func (s *Service) MirrorPR(ctx context.Context, repo db.Repository, p PR) (pgtyp
 		state: p.State, url: p.HTMLURL, nodeID: p.NodeID,
 		status: prStatus(p.State, p.Merged, p.Draft),
 		author: p.User.Login, avatarURL: p.User.AvatarURL,
+		updatedAt: p.UpdatedAt,
 	})
 	return id, err
 }
@@ -2238,18 +2278,19 @@ func (s *Service) onPullRequest(ctx context.Context, p webhookPayload) {
 		nodeID: pr.NodeID,
 		status: prStatus(pr.State, pr.Merged, pr.Draft),
 		author: pr.User.Login, avatarURL: pr.User.AvatarURL,
+		updatedAt: pr.UpdatedAt,
 	}
-	_, created, _, err := s.upsertGitHub(ctx, repo, item)
+	id, created, _, err := s.upsertGitHub(ctx, repo, item)
 	if err != nil {
 		s.log.Warn("mirror pr", zap.Error(err))
 		return
 	}
 	if created {
-		s.ghActivity(ctx, item.issueID, "github_mirrored",
+		s.ghActivity(ctx, id, "github_mirrored",
 			fmt.Sprintf(`{"repo":"%s","number":%d,"state":%q,"kind":"pr","author":%q}`,
 				repo.Owner+"/"+repo.Name, pr.Number, state, pr.User.Login))
 	}
-	s.publishIssue(repo.ProjectID, item.issueID, created)
+	s.publishIssue(repo.ProjectID, id, created)
 }
 
 // --- bulk import ---
@@ -2338,6 +2379,7 @@ func (s *Service) importRepo(ctx context.Context, cli *Client, repo db.Repositor
 			state: gi.State, url: gi.HTMLURL, nodeID: gi.NodeID,
 			status: issueStatus(gi.State),
 			author: gi.User.Login, avatarURL: gi.User.AvatarURL,
+			updatedAt: gi.UpdatedAt,
 		}
 		id, created, _, err := s.upsertGitHub(ctx, repo, item)
 		if err != nil {
@@ -2357,6 +2399,7 @@ func (s *Service) importRepo(ctx context.Context, cli *Client, repo db.Repositor
 			state: state, url: pr.HTMLURL, nodeID: pr.NodeID,
 			status: prStatus(pr.State, pr.MergedAt != nil, pr.Draft),
 			author: pr.User.Login, avatarURL: pr.User.AvatarURL,
+			updatedAt: pr.UpdatedAt,
 		}
 		_, created, _, err := s.upsertGitHub(ctx, repo, item)
 		if err != nil {
@@ -2412,12 +2455,13 @@ func (s *Service) StartReconcile(ctx context.Context) {
 }
 
 // ReconcileAll refreshes every mirrored issue/PR from live repo state.
-// Serialized against webhook dispatch — both paths read-modify-write the
-// same rows, so an unsynchronized sweep could interleave a stale write
-// over a fresh one.
+// It runs apart from webhook dispatch: network latency must never starve
+// fresher live events. Mirror writes carry GitHub's own updated_at and the
+// SQL update is compare-and-set, so an older sweep snapshot cannot overwrite
+// a newer webhook even when both race the same row.
 func (s *Service) ReconcileAll(ctx context.Context) {
-	s.dispatchMu.Lock()
-	defer s.dispatchMu.Unlock()
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
 	cli, err := s.githubClient(ctx)
 	if err != nil {
 		return // GitHub not configured — nothing to reconcile against
@@ -2449,6 +2493,7 @@ func (s *Service) reconcileRepo(ctx context.Context, cli *Client, repo db.Reposi
 			state: gi.State, url: gi.HTMLURL, nodeID: gi.NodeID,
 			status: issueStatus(gi.State),
 			author: gi.User.Login, avatarURL: gi.User.AvatarURL,
+			updatedAt: gi.UpdatedAt,
 		})
 	}
 	prs, err := cli.ListPRsRecently(ctx, repo.InstallationID, repo.Owner, repo.Name)
@@ -2465,6 +2510,7 @@ func (s *Service) reconcileRepo(ctx context.Context, cli *Client, repo db.Reposi
 			state: state, url: pr.HTMLURL, nodeID: pr.NodeID,
 			status: prStatus(pr.State, pr.MergedAt != nil, pr.Draft),
 			author: pr.User.Login, avatarURL: pr.User.AvatarURL,
+			updatedAt: pr.UpdatedAt,
 		})
 	}
 }

@@ -70,12 +70,19 @@ where github_repo_id = sqlc.arg(repo_id) and github_number = sqlc.arg(number);
 insert into issues (project_id, number, title, description, status, priority,
                     github_node_id, github_repo_id, github_number, origin,
                     github_kind, github_state, github_url,
-                    github_author, github_avatar_url)
+                    github_author, github_avatar_url, github_updated_at)
 values (sqlc.arg(project_id), sqlc.arg(number), sqlc.arg(title), sqlc.arg(description),
         sqlc.arg(status), 'none', sqlc.arg(node_id), sqlc.arg(repo_id), sqlc.arg(gh_number), 'github',
         sqlc.arg(kind), sqlc.arg(gh_state), sqlc.arg(gh_url),
-        sqlc.narg(gh_author), sqlc.narg(gh_avatar_url))
+        sqlc.narg(gh_author), sqlc.narg(gh_avatar_url), sqlc.narg(gh_updated_at)::timestamptz)
 returning *;
+
+-- name: TouchGitHubIssueSource :exec
+-- advance only the source version, not Relay's user-visible updated_at
+update issues set github_updated_at = sqlc.arg(gh_updated_at)::timestamptz
+where id = sqlc.arg(id)
+  and (github_updated_at is null
+       or sqlc.arg(gh_updated_at)::timestamptz > github_updated_at);
 
 -- name: UpdateGitHubIssue :one
 update issues set
@@ -86,8 +93,12 @@ update issues set
     github_url = coalesce(sqlc.narg(gh_url)::text, github_url),
     github_author = coalesce(sqlc.narg(gh_author)::text, github_author),
     github_avatar_url = coalesce(sqlc.narg(gh_avatar_url)::text, github_avatar_url),
+    github_updated_at = coalesce(sqlc.narg(gh_updated_at)::timestamptz, github_updated_at),
     updated_at = now()
 where id = sqlc.arg(id)
+  and (sqlc.narg(gh_updated_at)::timestamptz is null
+       or github_updated_at is null
+       or sqlc.narg(gh_updated_at)::timestamptz >= github_updated_at)
 returning *;
 
 -- name: ListProjectReposForWorkspace :many
