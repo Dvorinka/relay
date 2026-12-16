@@ -147,6 +147,10 @@ func (s *Service) handleStream(c *gin.Context) {
 			if !ok {
 				return
 			}
+			// Point-to-point agent wakes are transport control, not user UI data.
+			if e.TargetAgentID != nil {
+				continue
+			}
 			// membership gate — drop events from workspaces the user isn't in
 			pid := pgtype.UUID{Bytes: e.ProjectID, Valid: true}
 			if _, err := s.q.GetProjectForUser(ctx, db.GetProjectForUserParams{
@@ -272,6 +276,9 @@ func (s *Service) handleAgentStream(c *gin.Context) {
 		case e, ok := <-ch:
 			if !ok {
 				return
+			}
+			if !e.ForAgent(uuid.UUID(agent.ID.Bytes)) {
+				continue
 			}
 			// scope gate — drop events for projects the agent has no grant on.
 			// The query left-joins, so ungranted projects return empty scopes

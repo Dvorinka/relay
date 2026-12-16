@@ -1636,8 +1636,8 @@ paths:
   /api/channels/{channelId}:
     patch:
       operationId: updateChannel
-      summary: Rename a channel, toggle agent access, or set support-intake mode
-      description: "agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake."
+      summary: Rename a channel, configure agent routing/access, or set support-intake mode
+      description: "agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. default_agent_id routes otherwise-unaddressed channel messages to one agent through a targeted agent.wake event; the agent must already have message:read on the project, and an empty string clears routing. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake."
       tags: [conversations]
       parameters:
         - name: channelId
@@ -1653,6 +1653,10 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 60 }
                 agents_blocked: { type: boolean }
+                default_agent_id:
+                  type: string
+                  format: uuid
+                  description: "Routing agent uuid; empty string clears the channel default"
                 intake_mode:
                   type: string
                   enum: ["", receive, chat, ops]
@@ -5082,6 +5086,10 @@ components:
         agents_blocked:
           type: boolean
           description: "True hides the channel from MCP agents entirely"
+        default_agent_id:
+          type: ["string", "null"]
+          format: uuid
+          description: "Agent woken for otherwise-unaddressed messages in this channel; explicit @agent mentions still win"
         intake_mode:
           type: string
           enum: ["", receive, chat, ops]

@@ -6,6 +6,7 @@ export interface SelectOption {
   value: string;
   label: string;
   hint?: string;
+  disabled?: boolean;
 }
 
 // Custom dropdown — replaces every native <select> so menus match the app's
@@ -30,6 +31,7 @@ export function Select(props: {
     props.options[0] ?? { value: "", label: "" };
 
   const pick = (v: string) => {
+    if (props.options.find((o) => o.value === v)?.disabled) return;
     props.onChange(v);
     setOpen(false);
   };
@@ -94,7 +96,8 @@ export function Select(props: {
                   aria-selected={o.value === props.value}
                   onMouseEnter={() => setActive(i())}
                   onClick={() => pick(o.value)}
-                  class={`flex w-full items-center gap-2 whitespace-nowrap px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                  disabled={o.disabled}
+                  class={`flex w-full items-center gap-2 whitespace-nowrap px-3 py-1.5 text-left text-[12.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     i() === active() ? "bg-hover" : ""
                   } ${o.value === props.value ? "font-medium text-accent" : ""}`}
                 >

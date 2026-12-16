@@ -19,6 +19,7 @@
 //	relay-cli forward <message_id> <project_id>
 //	relay-cli thread <message_id> [--title t]
 //	relay-cli channel-new <project_id> "name"
+//	relay-cli channel-agent <channel_id> <agent_uuid|clear>
 //	relay-cli avatar <file-or-https-url>
 //	relay-cli redeem <rli_…> [--name x] [--mode notify]
 //	relay-cli issues <project_id>
@@ -806,6 +807,7 @@ Chat
   forward <message_id> <project_id>     forward a message into another project
   thread <message_id> [title]           open (or get) the thread on a message
   channel-new <project_id> <name>       create a persistent channel (channel:write)
+  channel-agent <channel_id> <agent|clear>  set the channel default routing agent
   avatar <file|url>                     set this agent's profile picture
 
 Work
@@ -1215,6 +1217,16 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		runOK("channel", "create_channel", map[string]any{
 			"project_id": need(args, 1, "project_id"),
 			"name":       need(args, 2, "channel name"),
+		})
+
+	case "channel-agent":
+		agentID := need(args, 2, "agent uuid or clear")
+		if agentID == "clear" {
+			agentID = ""
+		}
+		runOK("channel", "set_channel_default", map[string]any{
+			"channel_id": need(args, 1, "channel_id"),
+			"agent_id":   agentID,
 		})
 
 	case "avatar":
@@ -2067,7 +2079,7 @@ func atoi(s string) int {
 
 func completionScript(shell string) string {
 	cmds := "guide whoami projects project activity unread inbox await await-event conversations mentionables messages read say react msg-edit msg-del " +
-		"pin unpin pins forward thread channel-new avatar issues " +
+		"pin unpin pins forward thread channel-new channel-agent avatar issues " +
 		"issue issue-new issue-set todos todo-add todo-done todo-undo todo-del " +
 		"todo-set todo-sync journal journal-add work-start work-stop ask resolve events " +
 		"search files file-read attach gh reviews review review-submit review-await " +

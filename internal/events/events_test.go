@@ -7,6 +7,7 @@ func TestRequiredScope(t *testing.T) {
 	cases := map[string]string{
 		"typing":               "message:read",
 		"message.created":      "message:read",
+		"agent.wake":           "message:read",
 		"thread.updated":       "message:read",
 		"reaction.updated":     "message:read",
 		"conversation.cleared": "message:read",

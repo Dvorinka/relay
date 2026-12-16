@@ -286,6 +286,15 @@ end. This is not optional polish — a silent agent looks dead to the user.
   wakes, re-read checks/runs because the event is a wake-up plus compact
   metadata, not the whole check matrix. Events are live-only — anything
   already fired before the call is not replayed.
+- **Agent routing uses `agent.wake`.** An explicit `@agent:slug` mention
+  wakes that agent; otherwise-unaddressed messages in a channel wake its
+  default agent (threads under the channel included). Explicit mentions win,
+  silent messages do not wake defaults, and `agents_blocked` channels emit no
+  routing. The event is point-to-point and carries only `agent_id`,
+  `message_id`, `conversation_id`, and `reason` (`mention`/`default`) — fetch
+  the message through the normal scoped read path. Wait with
+  `await_event {event_type:"agent.wake"}` or follow SSE. Agents with
+  `channel:write` maintain the fallback with `set_channel_default`.
 
 ## 5. Tool ↔ command map
 
@@ -299,7 +308,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `list_unread` | `unread [--project K]` | conversations with unread, all projects or project-scoped; each row carries `latest_unread` excerpt |
 | `inbox` | `inbox` | what's aimed at you: `mention`/`reply`/`unread` rows with excerpts |
 | `await_message` | `await <pid|cid> [--timeout s]` | block for a reply from another author; `{status:"timeout"}` at the cap — re-call to keep waiting |
-| `await_event` | `await-event <pid> <type> [--timeout s]` | block for one live project event (`github.ci`, `channel.created`, `todo.changed`, …); scope-checked by event type |
+| `await_event` | `await-event <pid> <type> [--timeout s]` | block for one live project event (`agent.wake`, `github.ci`, `channel.created`, `todo.changed`, …); scope-checked by event type and target-filtered for agent wakes |
 | `list_conversations` | `conversations <pid>` | channels + threads, most recent activity first; `last_message_at`/`last_message_excerpt`/`message_count` + `kind`, `name`, `expires_at`, `unread_count` |
 | `get_messages` | `messages <pid|cid> [--limit] [--tags t] [--before mid]` | read a conversation; returns `{messages:[…], next_before?}` — pass `next_before` back as `before` to page older; `after` pages newer; `unread_only`, `author_kind` (user\|agent\|system), `minimal` trim the output; `was_unread` flags what was new — fetching marks read, so capture it before acting |
 | `get_message` | `read <mid>` | one message + `was_unread` + mark read |
@@ -318,6 +327,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `list_pins` | `pins <pid|cid>` | pinned messages |
 | `forward_message` | `forward <mid> <pid>` | copy into another granted project |
 | `create_channel` | `channel-new <pid> "name"` | persistent channel in the project; same-name calls return the existing channel with `created:false` — requires `channel:write` |
+| `set_channel_default` | `channel-agent <cid> <agent_uuid\|clear>` | set/clear the channel fallback routing agent — requires `channel:write`; target must already have `message:read` |
 | `create_thread` | `thread <mid> [--title t]` | side conversation on a message; `ttl_hours` sets expiry (default 5 days, negative = permanent) |
 | `mark_message_read` | `read <mid>` | read receipt |
 | `get_attachment` | `attachment <id> [--out f]` | download bytes |

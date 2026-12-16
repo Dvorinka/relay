@@ -380,6 +380,7 @@ func (s *Service) createMessage(ctx context.Context, conv db.Conversation,
 		s.Bus.Publish(events.Event{Type: "message.created", ProjectID: pid,
 			Data: map[string]any{"conversation_id": m.ConversationID.String(), "message": out}})
 	}
+	PublishAgentWakes(ctx, s.q, s.Bus, conv, m.ID, refs, pgtype.UUID{}, silent)
 	if conv.Kind == "thread" {
 		// reply count on the parent message's chip moves live
 		s.publishThreadEvent(ctx, conv.ID, "thread.updated")
@@ -1035,6 +1036,11 @@ func channelJSON(conv db.Conversation) gin.H {
 	m := conversationJSON(conv)
 	m["name"] = nullText(conv.Title)
 	m["agents_blocked"] = conv.AgentsBlocked
+	if conv.DefaultAgentID.Valid {
+		m["default_agent_id"] = conv.DefaultAgentID.String()
+	} else {
+		m["default_agent_id"] = nil
+	}
 	m["intake_mode"] = conv.IntakeMode
 	m["intake"] = conv.IntakeMode != ""
 	m["email_alerts"] = nonEmptyStrings(conv.EmailAlerts)
@@ -1152,11 +1158,12 @@ func (s *Service) handleUpdateChannel(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name          *string  `json:"name"`
-		AgentsBlocked *bool    `json:"agents_blocked"`
-		IntakeMode    *string  `json:"intake_mode"`
-		Intake        *bool    `json:"intake"` // deprecated: use intake_mode
-		EmailAlerts   []string `json:"email_alerts"`
+		Name           *string  `json:"name"`
+		AgentsBlocked  *bool    `json:"agents_blocked"`
+		DefaultAgentID *string  `json:"default_agent_id"`
+		IntakeMode     *string  `json:"intake_mode"`
+		Intake         *bool    `json:"intake"` // deprecated: use intake_mode
+		EmailAlerts    []string `json:"email_alerts"`
 	}
 	if !httpx.BindJSON(c, &req) {
 		return
@@ -1177,6 +1184,25 @@ func (s *Service) handleUpdateChannel(c *gin.Context) {
 	if req.AgentsBlocked != nil {
 		if _, err := s.q.SetChannelAgentsBlocked(c.Request.Context(), db.SetChannelAgentsBlockedParams{
 			ID: conv.ID, AgentsBlocked: *req.AgentsBlocked,
+		}); err != nil {
+			httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
+			return
+		}
+	}
+	if req.DefaultAgentID != nil {
+		var defaultAgent pgtype.UUID
+		if raw := strings.TrimSpace(*req.DefaultAgentID); raw != "" {
+			if err := defaultAgent.Scan(raw); err != nil || !defaultAgent.Valid {
+				httpx.Error(c, http.StatusBadRequest, "bad_request", "default_agent_id must be a uuid or empty")
+				return
+			}
+			if err := ValidateDefaultAgent(c.Request.Context(), s.q, conv.ProjectID, defaultAgent); err != nil {
+				httpx.Error(c, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+		}
+		if _, err := s.q.SetChannelDefaultAgent(c.Request.Context(), db.SetChannelDefaultAgentParams{
+			ID: conv.ID, DefaultAgentID: defaultAgent,
 		}); err != nil {
 			httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 			return

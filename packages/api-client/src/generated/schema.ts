@@ -963,8 +963,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Rename a channel, toggle agent access, or set support-intake mode
-         * @description agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake.
+         * Rename a channel, configure agent routing/access, or set support-intake mode
+         * @description agents_blocked=true hides the channel from MCP agents entirely - its messages no longer appear in list_conversations, get_messages, send_message or search. default_agent_id routes otherwise-unaddressed channel messages to one agent through a targeted agent.wake event; the agent must already have message:read on the project, and an empty string clears routing. intake_mode marks the channel as an intake surface: 'receive' accepts hook posts; 'chat' additionally lets the hook token pull channel messages (live support chat); 'ops' is a monitoring/command-center channel whose meta posts feed the ops summary; '' disables intake.
          */
         patch: operations["updateChannel"];
         trace?: never;
@@ -3195,6 +3195,11 @@ export interface components {
             name?: string | null;
             /** @description True hides the channel from MCP agents entirely */
             agents_blocked?: boolean;
+            /**
+             * Format: uuid
+             * @description Agent woken for otherwise-unaddressed messages in this channel; explicit @agent mentions still win
+             */
+            default_agent_id?: string | null;
             /**
              * @description Support-intake mode: 'receive' accepts reports; 'chat' also exposes GET /api/hooks/{token}/messages so the platform can pull replies
              * @enum {string}
@@ -5769,6 +5774,11 @@ export interface operations {
                 "application/json": {
                     name?: string;
                     agents_blocked?: boolean;
+                    /**
+                     * Format: uuid
+                     * @description Routing agent uuid; empty string clears the channel default
+                     */
+                    default_agent_id?: string;
                     /** @enum {string} */
                     intake_mode?: "" | "receive" | "chat" | "ops";
                     /**

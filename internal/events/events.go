@@ -17,7 +17,7 @@ import (
 // Unknown future events default to project:read rather than failing open.
 func RequiredScope(typ string) string {
 	switch {
-	case typ == "typing" || strings.HasPrefix(typ, "message.") ||
+	case typ == "typing" || typ == "agent.wake" || strings.HasPrefix(typ, "message.") ||
 		strings.HasPrefix(typ, "thread.") || typ == "reaction.updated" ||
 		typ == "conversation.cleared":
 		return "message:read"
@@ -44,6 +44,16 @@ type Event struct {
 	Type      string         `json:"type"`
 	ProjectID uuid.UUID      `json:"project_id"`
 	Data      map[string]any `json:"data,omitempty"`
+	// TargetAgentID marks a point-to-point agent wake. It is transport
+	// metadata, not payload: user streams drop targeted frames and agent
+	// streams drop frames addressed elsewhere.
+	TargetAgentID *uuid.UUID `json:"-"`
+}
+
+// ForAgent reports whether this frame may be delivered to agentID. Untargeted
+// project frames remain broadcast; targeted wakes are point-to-point.
+func (e Event) ForAgent(agentID uuid.UUID) bool {
+	return e.TargetAgentID == nil || *e.TargetAgentID == agentID
 }
 
 type Hub struct {

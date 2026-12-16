@@ -604,3 +604,11 @@ where id = sqlc.arg(id)
 update messages
 set tags = array_remove(tags, sqlc.arg(tag)::text)
 where id = sqlc.arg(id);
+
+-- name: SetChannelDefaultAgent :one
+-- the channel's routing owner; null clears it. Assignment is a wake
+-- preference only — publish-time scope checks still decide delivery.
+update conversations
+set default_agent_id = sqlc.narg(default_agent_id)
+where id = sqlc.arg(id) and kind = 'channel'
+returning *;
