@@ -36,6 +36,13 @@ func deepLinkArg(args []string) string {
 	return ""
 }
 
+func initialWindowStartState(fullscreen bool) options.WindowStartState {
+	if fullscreen {
+		return options.Fullscreen
+	}
+	return options.Normal
+}
+
 func main() {
 	// WebKitGTK's dmabuf renderer paints a black window on some
 	// Wayland/GPU combinations; fall back unless the user opted out.
@@ -56,10 +63,15 @@ func main() {
 	app := &App{cfg: cfg}
 	app.handler.Store(app.buildHandler())
 
+	startState := initialWindowStartState(cfg.WindowFullscreen)
+
 	err = wails.Run(&options.App{
-		Title:  "Relay",
-		Width:  1280,
-		Height: 800,
+		Title:            "Relay",
+		Width:            1280,
+		Height:           800,
+		Fullscreen:       cfg.WindowFullscreen,
+		AlwaysOnTop:      cfg.WindowAlwaysOnTop,
+		WindowStartState: startState,
 		AssetServer: &assetserver.Options{
 			// No embedded assets: an embedded index.html wins the AssetServer's
 			// file-first lookup and shadows "/" (the "Loading…" placeholder bug).

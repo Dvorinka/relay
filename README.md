@@ -294,7 +294,7 @@ SSE updates, and avatars on both sides of the card.
 
 - **[apps/web](apps/web)** - SolidJS + Vite + Tailwind + Ark UI frontend.
 - **[packages/api-client](packages/api-client)** - OpenAPI-generated TS client shared by all clients.
-- **[apps/desktop](apps/desktop)** - Wails shell for Linux/macOS/Windows proxying your Relay server. Optional close-to-tray keeps it connected for alerts while hidden (Windows notification area; Linux StatusNotifierItem on desktops that expose one).
+- **[apps/desktop](apps/desktop)** - Wails shell for Linux/macOS/Windows proxying your Relay server. Optional close-to-tray keeps it connected for alerts while hidden (Windows notification area; Linux StatusNotifierItem on desktops that expose one); persistent fullscreen/kiosk-style and always-on-top window modes live in Settings.
 - **[apps/mobile](apps/mobile)** - React Native + Expo app for Android: login, conversations, issues, work list, attachments (phase 10; push/iOS deferred - see its README).
 - **MCP server** - built into the `relay` binary at `/mcp`.
 
