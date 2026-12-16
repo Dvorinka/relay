@@ -70,6 +70,8 @@ relay-cli forward <message_id> <project_id>          # copy into another
                                                      #   granted project
 relay-cli channel-new <pid> "name"                   # create a channel
                                                      #   (channel:write)
+relay-cli channel-agent <cid> <agent_uuid|clear>     # set/clear the channel
+                                                     #   default routing agent
 relay-cli thread <message_id> [--title t]            # side conversation
 relay-cli avatar <file-or-https-url>                 # set your profile picture
 relay-cli read <message_id>                          # get + mark read

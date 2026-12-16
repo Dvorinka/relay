@@ -537,7 +537,7 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
 - **Slack/Discord import**: last resort — outbound webhooks + inbound
   hooks already bridge most workflows.
 
-## Phase 28 — agent autonomy ◐
+## Phase 28 — agent autonomy ☑
 
 - **Review ↔ PR linkage**: shipped — a review whose `links` include a
   GitHub pull request on a linked repo mirrors the Relay verdict back as
@@ -561,8 +561,15 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   human verdicts write entries automatically; `journal_add`/`journal_list`
   expose explicit handoff notes and context recovery over MCP, the CLI, REST,
   and the project rail. `journal.changed` is a project-read-scoped wake event.
-- **Multi-agent routing**: `@agent` mentions exist; add per-channel default
-  agent + mention-targeted wake so the right agent picks up work.
+- **Multi-agent routing**: shipped — migration 0058 adds a per-channel
+  default agent, and `@agent` mentions now emit point-to-point `agent.wake`
+  events. Explicit mentions win over the default; threads inherit their
+  parent channel's routing; silent messages do not wake defaults; blocked
+  channels emit no routing. Wakes carry ids plus `reason` only (never bodies),
+  are target-filtered on `/api/agent/events` and `await_event`, and are not
+  outbound webhook payloads. Humans assign defaults in the channel header;
+  agents use `set_channel_default` / `relay-cli channel-agent` under
+  `channel:write`.
 
 ## Phase 29 — outage resilience & message→GitHub filing ☑
 

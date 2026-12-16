@@ -726,6 +726,7 @@ export function createClient(
       input: {
         name?: string;
         agents_blocked?: boolean;
+        default_agent_id?: string;
         intake_mode?: "" | "receive" | "chat" | "ops";
         email_alerts?: string[];
       },

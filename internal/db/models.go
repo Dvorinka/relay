@@ -133,6 +133,7 @@ type Conversation struct {
 	AgentsBlocked       bool               `json:"agents_blocked"`
 	IntakeMode          string             `json:"intake_mode"`
 	EmailAlerts         []string           `json:"email_alerts"`
+	DefaultAgentID      pgtype.UUID        `json:"default_agent_id"`
 }
 
 type GithubApp struct {

@@ -542,6 +542,12 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("name", mcp.Required(), mcp.Description("1-60 chars; whitespace is trimmed/collapsed")),
 	), s.createChannel)
 
+	s.addTool(srv, mcp.NewTool("set_channel_default",
+		mcp.WithDescription("Set the default routing agent for a channel (requires channel:write). Future otherwise-unaddressed channel messages emit a targeted agent.wake for that agent; explicit @agent mentions still win. Pass an empty agent_id to clear routing. The target must already have message:read on the project — routing never grants access."),
+		mcp.WithString("channel_id", mcp.Required()),
+		mcp.WithString("agent_id", mcp.Required(), mcp.Description("Target agent uuid; empty string clears the default")),
+	), s.setChannelDefault)
+
 	s.addTool(srv, mcp.NewTool("create_thread",
 		mcp.WithDescription("Open (or get) the thread rooted at a message: a focused side conversation. Use it for anything bigger than a quick answer — plans in progress, multi-step work, open questions, anything that needs back-and-forth — so the channel stays readable. Posts a 'started a thread' notice into the channel. One thread per message; threads cannot nest. Afterwards post into it via send_message with conversation_id=<thread id>."),
 		mcp.WithString("message_id", mcp.Required()),
@@ -1193,6 +1199,10 @@ func (s *Service) listConversations(ctx context.Context, req mcp.CallToolRequest
 		if c.Title.Valid {
 			e["name"] = c.Title.String
 		}
+		if c.DefaultAgentID.Valid {
+			e["default_agent_id"] = c.DefaultAgentID.String()
+			e["default_agent_self"] = c.DefaultAgentID.Bytes == agent(ctx).ID.Bytes
+		}
 		if c.IssueNumber.Valid {
 			e["issue_key"] = fmt.Sprintf("%s-%d", pkey, c.IssueNumber.Int32)
 			if c.IssueTitle.Valid {
@@ -1491,7 +1501,8 @@ func (s *Service) awaitEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			if !ok {
 				return errResult(errors.New("event hub closed"))
 			}
-			if e.Type != eventType || e.ProjectID.String() != pidStr {
+			if e.Type != eventType || e.ProjectID.String() != pidStr ||
+				!e.ForAgent(uuid.UUID(agent(ctx).ID.Bytes)) {
 				continue
 			}
 			return jsonResult(gin.H{"status": "event", "event": gin.H{
@@ -2444,14 +2455,17 @@ func (s *Service) sendMessage(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	out := s.messageJSONFull(ctx, m)
 	s.publish(ctx, cid, "message.created", map[string]any{"conversation_id": cid.String(), "message": s.messageFrame(ctx, m)})
-	// A reply inside a thread bumps the parent message's chip live.
-	if conv, err := s.q.GetConversationByID(ctx, cid); err == nil && conv.Kind == "thread" {
-		if tr, err := s.q.GetThread(ctx, cid); err == nil {
-			s.publish(ctx, tr.ParentConversationID, "thread.updated", map[string]any{
-				"conversation_id":   tr.ParentConversationID.String(),
-				"parent_message_id": tr.ParentMessageID.String(),
-				"thread":            threadOut(tr),
-			})
+	if conv, err := s.q.GetConversationByID(ctx, cid); err == nil {
+		conversations.PublishAgentWakes(ctx, s.q, s.Bus, conv, m.ID, refs, agent(ctx).ID, silent)
+		// A reply inside a thread bumps the parent message's chip live.
+		if conv.Kind == "thread" {
+			if tr, err := s.q.GetThread(ctx, cid); err == nil {
+				s.publish(ctx, tr.ParentConversationID, "thread.updated", map[string]any{
+					"conversation_id":   tr.ParentConversationID.String(),
+					"parent_message_id": tr.ParentMessageID.String(),
+					"thread":            threadOut(tr),
+				})
+			}
 		}
 	}
 	// silent = no push; an @mention still earns one — that is the contract
@@ -2753,11 +2767,16 @@ func cleanChannelName(v string) string {
 }
 
 func mcpChannelJSON(conv db.Conversation) gin.H {
+	var defaultAgent any
+	if conv.DefaultAgentID.Valid {
+		defaultAgent = conv.DefaultAgentID.String()
+	}
 	return gin.H{
 		"id": conv.ID.String(), "conversation_id": conv.ID.String(),
 		"project_id": conv.ProjectID.String(), "kind": conv.Kind,
 		"name": conv.Title.String, "agents_blocked": conv.AgentsBlocked,
-		"intake_mode": conv.IntakeMode, "created_at": conv.CreatedAt.Time,
+		"default_agent_id": defaultAgent,
+		"intake_mode":      conv.IntakeMode, "created_at": conv.CreatedAt.Time,
 	}
 }
 
@@ -2810,6 +2829,48 @@ func (s *Service) createChannel(ctx context.Context, req mcp.CallToolRequest) (*
 		s.publishPID(pid, "channel.created", map[string]any{"channel": out})
 	}
 	return jsonResult(gin.H{"channel": out, "created": created})
+}
+
+// setChannelDefault lets an agent with channel:write maintain routing for
+// autonomous lanes. It changes wake delivery only; ValidateDefaultAgent keeps
+// it from becoming a backdoor grant.
+func (s *Service) setChannelDefault(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cid, err := uuidArg(req, "channel_id")
+	if err != nil {
+		return mcp.NewToolResultError("invalid channel_id"), nil
+	}
+	if err := s.checkAgentConversation(ctx, cid); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	pid, err := s.q.ResolveConversationProject(ctx, cid)
+	if err != nil {
+		return errResult(err)
+	}
+	if err := s.scope(ctx, pid, "channel:write"); err != nil {
+		return errResult(err)
+	}
+	raw, err := req.RequireString("agent_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	var target pgtype.UUID
+	if strings.TrimSpace(raw) != "" {
+		if err := target.Scan(strings.TrimSpace(raw)); err != nil || !target.Valid {
+			return mcp.NewToolResultError("agent_id must be a uuid or empty"), nil
+		}
+		if err := conversations.ValidateDefaultAgent(ctx, s.q, pid, target); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	}
+	updated, err := s.q.SetChannelDefaultAgent(ctx, db.SetChannelDefaultAgentParams{
+		ID: cid, DefaultAgentID: target,
+	})
+	if err != nil {
+		return mcp.NewToolResultError("channel not found"), nil
+	}
+	out := mcpChannelJSON(updated)
+	s.publishPID(pid, "channel.updated", map[string]any{"channel": out})
+	return jsonResult(gin.H{"channel": out})
 }
 
 func (s *Service) createThread(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

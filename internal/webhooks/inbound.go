@@ -477,6 +477,9 @@ func (s *Service) handleInbound(c *gin.Context) {
 			pid, _ := uuid.FromBytes(hook.ProjectID.Bytes[:])
 			s.Bus.Publish(events.Event{Type: "message.created", ProjectID: pid,
 				Data: map[string]any{"conversation_id": m.ConversationID.String(), "message": out}})
+			if conv, err := s.q.GetConversationByID(c.Request.Context(), m.ConversationID); err == nil {
+				conversations.PublishAgentWakes(c.Request.Context(), s.q, s.Bus, conv, m.ID, nil, pgtype.UUID{}, false)
+			}
 		}
 	}
 	out := gin.H{

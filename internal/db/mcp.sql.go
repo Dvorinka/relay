@@ -669,7 +669,7 @@ func (q *Queries) GetMessageFull(ctx context.Context, id pgtype.UUID) (GetMessag
 }
 
 const listProjectConversations = `-- name: ListProjectConversations :many
-select c.id, c.project_id, c.kind, c.issue_id, c.created_at, c.brief_id, c.parent_message_id, c.title, c.created_by_user, c.created_by_agent, c.creator_name_snapshot, c.expires_at, c.agents_blocked, c.intake_mode, c.email_alerts, i.number as issue_number, i.title as issue_title,
+select c.id, c.project_id, c.kind, c.issue_id, c.created_at, c.brief_id, c.parent_message_id, c.title, c.created_by_user, c.created_by_agent, c.creator_name_snapshot, c.expires_at, c.agents_blocked, c.intake_mode, c.email_alerts, c.default_agent_id, i.number as issue_number, i.title as issue_title,
        lm.message_count, lm.last_message_at, lm.last_body, lm.last_author
 from conversations c
   left join issues i on i.id = c.issue_id
@@ -706,6 +706,7 @@ type ListProjectConversationsRow struct {
 	AgentsBlocked       bool               `json:"agents_blocked"`
 	IntakeMode          string             `json:"intake_mode"`
 	EmailAlerts         []string           `json:"email_alerts"`
+	DefaultAgentID      pgtype.UUID        `json:"default_agent_id"`
 	IssueNumber         pgtype.Int4        `json:"issue_number"`
 	IssueTitle          pgtype.Text        `json:"issue_title"`
 	MessageCount        int32              `json:"message_count"`
@@ -742,6 +743,7 @@ func (q *Queries) ListProjectConversations(ctx context.Context, projectID pgtype
 			&i.AgentsBlocked,
 			&i.IntakeMode,
 			&i.EmailAlerts,
+			&i.DefaultAgentID,
 			&i.IssueNumber,
 			&i.IssueTitle,
 			&i.MessageCount,

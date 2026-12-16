@@ -210,7 +210,7 @@ insert into conversations (project_id, kind, title, created_by_user, created_by_
 values ($1, 'channel', $2,
         $3, $4)
 on conflict (project_id, lower(title)) where kind = 'channel' do nothing
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type CreateChannelParams struct {
@@ -245,6 +245,7 @@ func (q *Queries) CreateChannel(ctx context.Context, arg CreateChannelParams) (C
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -293,7 +294,7 @@ const createProjectConversation = `-- name: CreateProjectConversation :one
 insert into conversations (project_id, kind)
 values ($1, 'project')
 on conflict do nothing
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 func (q *Queries) CreateProjectConversation(ctx context.Context, projectID pgtype.UUID) (Conversation, error) {
@@ -315,6 +316,7 @@ func (q *Queries) CreateProjectConversation(ctx context.Context, projectID pgtyp
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -324,7 +326,7 @@ insert into conversations (project_id, kind, parent_message_id, title, created_b
 values ($1, 'thread', $2,
         $3, $4, $5)
 on conflict (parent_message_id) where kind = 'thread' do nothing
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type CreateThreadParams struct {
@@ -363,6 +365,7 @@ func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (Con
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -372,7 +375,7 @@ insert into conversations (project_id, kind, parent_message_id, title, created_b
 values ($1, 'thread', $2,
         $3, $4, $5)
 on conflict (parent_message_id) where kind = 'thread' do nothing
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type CreateThreadAgentParams struct {
@@ -408,6 +411,7 @@ func (q *Queries) CreateThreadAgent(ctx context.Context, arg CreateThreadAgentPa
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -466,7 +470,7 @@ func (q *Queries) FirstUnreadMessageID(ctx context.Context, arg FirstUnreadMessa
 }
 
 const getConversationByID = `-- name: GetConversationByID :one
-select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 from conversations
 where id = $1
 `
@@ -490,12 +494,13 @@ func (q *Queries) GetConversationByID(ctx context.Context, id pgtype.UUID) (Conv
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
 
 const getConversationForUser = `-- name: GetConversationForUser :one
-select c.id, c.project_id, c.kind, c.issue_id, c.created_at, c.brief_id, c.parent_message_id, c.title, c.created_by_user, c.created_by_agent, c.creator_name_snapshot, c.expires_at, c.agents_blocked, c.intake_mode, c.email_alerts
+select c.id, c.project_id, c.kind, c.issue_id, c.created_at, c.brief_id, c.parent_message_id, c.title, c.created_by_user, c.created_by_agent, c.creator_name_snapshot, c.expires_at, c.agents_blocked, c.intake_mode, c.email_alerts, c.default_agent_id
 from conversations c
 join projects p on p.id = c.project_id
 join workspace_members wm on wm.workspace_id = p.workspace_id
@@ -527,6 +532,7 @@ func (q *Queries) GetConversationForUser(ctx context.Context, arg GetConversatio
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -682,7 +688,7 @@ func (q *Queries) GetMessageIDByClientMsgID(ctx context.Context, arg GetMessageI
 }
 
 const getProjectConversation = `-- name: GetProjectConversation :one
-select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 from conversations
 where project_id = $1 and kind = 'project'
 `
@@ -706,6 +712,7 @@ func (q *Queries) GetProjectConversation(ctx context.Context, projectID pgtype.U
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -811,7 +818,7 @@ func (q *Queries) GetThread(ctx context.Context, id pgtype.UUID) (GetThreadRow, 
 }
 
 const getThreadByParentMessage = `-- name: GetThreadByParentMessage :one
-select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 from conversations
 where parent_message_id = $1 and kind = 'thread'
   and (expires_at is null or expires_at > now())
@@ -836,12 +843,13 @@ func (q *Queries) GetThreadByParentMessage(ctx context.Context, parentMessageID 
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
 
 const listChannels = `-- name: ListChannels :many
-select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+select id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 from conversations
 where project_id = $1 and kind = 'channel'
 order by created_at
@@ -873,6 +881,7 @@ func (q *Queries) ListChannels(ctx context.Context, projectID pgtype.UUID) ([]Co
 			&i.AgentsBlocked,
 			&i.IntakeMode,
 			&i.EmailAlerts,
+			&i.DefaultAgentID,
 		); err != nil {
 			return nil, err
 		}
@@ -1702,7 +1711,7 @@ const renameChannel = `-- name: RenameChannel :one
 update conversations
 set title = $1
 where id = $2 and kind = 'channel'
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type RenameChannelParams struct {
@@ -1729,6 +1738,7 @@ func (q *Queries) RenameChannel(ctx context.Context, arg RenameChannelParams) (C
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -1737,7 +1747,7 @@ const setChannelAgentsBlocked = `-- name: SetChannelAgentsBlocked :one
 update conversations
 set agents_blocked = $1
 where id = $2 and kind = 'channel'
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type SetChannelAgentsBlockedParams struct {
@@ -1765,6 +1775,45 @@ func (q *Queries) SetChannelAgentsBlocked(ctx context.Context, arg SetChannelAge
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
+	)
+	return i, err
+}
+
+const setChannelDefaultAgent = `-- name: SetChannelDefaultAgent :one
+update conversations
+set default_agent_id = $1
+where id = $2 and kind = 'channel'
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
+`
+
+type SetChannelDefaultAgentParams struct {
+	DefaultAgentID pgtype.UUID `json:"default_agent_id"`
+	ID             pgtype.UUID `json:"id"`
+}
+
+// the channel's routing owner; null clears it. Assignment is a wake
+// preference only — publish-time scope checks still decide delivery.
+func (q *Queries) SetChannelDefaultAgent(ctx context.Context, arg SetChannelDefaultAgentParams) (Conversation, error) {
+	row := q.db.QueryRow(ctx, setChannelDefaultAgent, arg.DefaultAgentID, arg.ID)
+	var i Conversation
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Kind,
+		&i.IssueID,
+		&i.CreatedAt,
+		&i.BriefID,
+		&i.ParentMessageID,
+		&i.Title,
+		&i.CreatedByUser,
+		&i.CreatedByAgent,
+		&i.CreatorNameSnapshot,
+		&i.ExpiresAt,
+		&i.AgentsBlocked,
+		&i.IntakeMode,
+		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -1773,7 +1822,7 @@ const setChannelEmailAlerts = `-- name: SetChannelEmailAlerts :one
 update conversations
 set email_alerts = $1
 where id = $2 and kind = 'channel'
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type SetChannelEmailAlertsParams struct {
@@ -1802,6 +1851,7 @@ func (q *Queries) SetChannelEmailAlerts(ctx context.Context, arg SetChannelEmail
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -1810,7 +1860,7 @@ const setChannelIntakeMode = `-- name: SetChannelIntakeMode :one
 update conversations
 set intake_mode = $1
 where id = $2 and kind = 'channel'
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type SetChannelIntakeModeParams struct {
@@ -1838,6 +1888,7 @@ func (q *Queries) SetChannelIntakeMode(ctx context.Context, arg SetChannelIntake
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }
@@ -1846,7 +1897,7 @@ const setThreadExpiry = `-- name: SetThreadExpiry :one
 update conversations
 set expires_at = $1
 where id = $2 and kind = 'thread'
-returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts
+returning id, project_id, kind, issue_id, created_at, brief_id, parent_message_id, title, created_by_user, created_by_agent, creator_name_snapshot, expires_at, agents_blocked, intake_mode, email_alerts, default_agent_id
 `
 
 type SetThreadExpiryParams struct {
@@ -1874,6 +1925,7 @@ func (q *Queries) SetThreadExpiry(ctx context.Context, arg SetThreadExpiryParams
 		&i.AgentsBlocked,
 		&i.IntakeMode,
 		&i.EmailAlerts,
+		&i.DefaultAgentID,
 	)
 	return i, err
 }

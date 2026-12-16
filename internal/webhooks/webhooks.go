@@ -479,6 +479,11 @@ func matchEvent(patterns []string, typ string) bool {
 }
 
 func (s *Service) dispatch(e events.Event) {
+	// Point-to-point agent wakes are internal transport, never project webhook
+	// payloads — even though their data carries no message body.
+	if e.TargetAgentID != nil {
+		return
+	}
 	pid := pgtype.UUID{Bytes: e.ProjectID, Valid: true}
 	for _, sub := range s.subsFor(context.Background(), pid) {
 		if matchEvent(sub.Events, e.Type) {

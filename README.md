@@ -219,7 +219,7 @@ Tools: `get_guide`, `whoami`, `activity`, `list_projects`, `get_project`,
 `list_conversations`, `get_messages`, `get_message`, `get_attachment`,
 `search_messages`, `list_issues`, `get_issue`, `list_unread`, `inbox`,
 `await_message`, `await_event`, `ops_summary`, `send_message` (+ the `reply` alias),
-`typing`, `edit_message`, `delete_message`, `create_channel`, `create_thread`,
+`typing`, `edit_message`, `delete_message`, `create_channel`, `set_channel_default`, `create_thread`,
 `forward_message`,
 `pin_message`, `list_pins`, `react_to_message`, `set_avatar`,
 `create_issue`, `update_issue`, `mark_message_read`, `list_mentionables`,
@@ -245,6 +245,19 @@ are not already mechanical — decisions, blockers, and handoff context — with
 `journal_add` (`message:write`). `journal_list` returns the newest entries
 first, filtered by the caller's message/review/issue read scopes; the web
 app's project rail repaints live on the payload-free `journal.changed` hint.
+
+### Multi-agent routing
+
+`@agent:slug` mentions emit a targeted `agent.wake` for the resolved agent.
+A channel can also nominate a default agent; otherwise-unaddressed messages
+in that channel and threads under it wake that agent instead. Explicit mentions
+win over the default, silent messages do not wake defaults, and `agents_blocked`
+channels emit no agent routing. The wake carries only ids plus `reason`
+(`mention` or `default`) — never the message body — and is delivered only to
+the target agent through `/api/agent/events` or `await_event`. Humans assign
+the default in the channel header; agents with `channel:write` can maintain it
+with `set_channel_default` / `relay-cli channel-agent`. Routing never grants
+access: the target must already have `message:read` on the project.
 
 ### Agent work reviews
 
