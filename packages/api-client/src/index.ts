@@ -122,6 +122,7 @@ export type PendingReviewItem = NonNullable<
 >[number];
 export type WebhookSubscription = components["schemas"]["WebhookSubscription"];
 export type InboundHook = components["schemas"]["InboundHook"];
+export type InboundPayloadMap = components["schemas"]["InboundPayloadMap"];
 export type StatusDef = components["schemas"]["StatusDef"];
 export type SavedFilter = components["schemas"]["SavedFilter"];
 export type Brief = components["schemas"]["Brief"];
@@ -1214,6 +1215,7 @@ export function createClient(
         conversation_id: string;
         kind?: string;
         header_template?: string;
+        payload_map?: InboundPayloadMap;
       },
     ) =>
       post<{ hook: InboundHook; url: string; token: string }>(
@@ -1227,6 +1229,7 @@ export function createClient(
         enabled?: boolean;
         kind?: string;
         header_template?: string;
+        payload_map?: InboundPayloadMap;
       },
     ) =>
       request<{ hook: InboundHook }>(`/api/inbound-hooks/${hookId}`, {

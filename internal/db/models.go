@@ -189,6 +189,7 @@ type InboundHook struct {
 	LastUsedAt     pgtype.Timestamptz `json:"last_used_at"`
 	Kind           string             `json:"kind"`
 	HeaderTemplate string             `json:"header_template"`
+	PayloadMap     []byte             `json:"payload_map"`
 }
 
 type InboundHookThread struct {

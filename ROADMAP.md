@@ -528,10 +528,13 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   provider interface beside `github.Client` — repo link, issue/PR mirror,
   dev panel, actions surface all generalise. Real work; GitHub stays the
   reference implementation.
-- **Inbound webhook catalog widening**: message-posting hooks (P24) cover
-  CI bots; consider a generic JSON-mapping profile (path → field) so
-  non-Relay-shaped payloads (Alertmanager, Grafana, Uptime Kuma) ingest
-  without a shim.
+- **Inbound webhook catalog widening**: shipped — migration 0060 adds a
+  per-hook `payload_map` JSON profile (target field → dot path, with numeric
+  array indexes and `*` array wildcards) so non-Relay-shaped payloads
+  (Alertmanager, Grafana, Uptime Kuma) ingest without a shim. Profiles are
+  validated data, never executable expressions; missing paths fall back to
+  the standard payload fields, and custom label mappings merge into ops
+  `meta.fields`.
 - **Outbound webhook events**: widened — the catalog now exposes real
   `github.ci`, `thread.*`, `channel.*` and `idea.*` events, accepts the
   actual `todo.changed` bus type instead of nonexistent

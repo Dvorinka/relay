@@ -2484,7 +2484,7 @@ export interface paths {
         put?: never;
         /**
          * Public token-secured endpoint — posts a message into the hook's conversation
-         * @description Unauthenticated; the path token is the credential (rlh_...). Rate-limited to 30 posts/minute per token. Beyond {message|text|body}, support-intake fields: "from" attributes an external sender, "subject" heads the message, "key" makes the post a ticket — the first post with a key opens a dedicated sub-chat (a thread rooted at it, never expiring) and later posts with the same key land inside it — "attachments" (base64, max 5) upload via the storage pipeline. The message lands tagged ["webhook", hook-name, "from:…", "key:…"].
+         * @description Unauthenticated; the path token is the credential (rlh_...). Rate-limited to 30 posts/minute per token. Beyond {message|text|body}, support-intake fields: "from" attributes an external sender, "subject" heads the message, "key" makes the post a ticket — the first post with a key opens a dedicated sub-chat (a thread rooted at it, never expiring) and later posts with the same key land inside it — "attachments" (base64, max 5) upload via the storage pipeline. Hooks may carry a payload_map translating nested third-party JSON into these fields; see InboundPayloadMap. The message lands tagged ["webhook", hook-name, "from:…", "key:…"].
          */
         post: operations["inboundHookPost"];
         delete?: never;
@@ -3441,6 +3441,39 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
+        /** @description Per-hook translation profile for non-Relay-shaped JSON. Keys are canonical intake fields (message, from, subject, key, kind, service, state, latency_ms, level, env, release, url, at). Values are dot paths into the incoming payload: object keys, numeric array indexes, and "*" array wildcards. Wildcard matches join into one post (blank lines for message, commas for repeated from/subject/key/custom-field values, first value for singular ops metadata); Relay does not expand one batch into multiple tickets. Missing or empty paths fall back to the direct Relay-shaped fields. "fields" is an object of custom label to path entries merged into ops meta.fields (max 24). Profiles are data only — no code, expressions, or remote references. Send {} or null on update to clear. */
+        InboundPayloadMap: {
+            /** @example alerts.*.annotations.description */
+            message?: string;
+            /** @example alerts.*.labels.instance */
+            from?: string;
+            /** @example alerts.*.labels.alertname */
+            subject?: string;
+            /** @example alerts.*.fingerprint */
+            key?: string;
+            /** @example alerts.*.labels.severity */
+            kind?: string;
+            /** @example alerts.*.labels.service */
+            service?: string;
+            /** @example status */
+            state?: string;
+            /** @example metrics.duration_ms */
+            latency_ms?: string;
+            /** @example alerts.*.labels.level */
+            level?: string;
+            /** @example deployment.env */
+            env?: string;
+            /** @example deployment.release */
+            release?: string;
+            /** @example links.dashboard */
+            url?: string;
+            /** @example alerts.0.startsAt */
+            at?: string;
+            /** @description Custom ops fields as label -> payload path */
+            fields?: {
+                [key: string]: string;
+            };
+        };
         /** @description Token-secured inbound endpoint. External services POST {"message": "..."} to /api/hooks/<token> and Relay posts the body into the target conversation, tagged ["webhook", name]. The token is only returned at create/rotate — the server stores sha256 only. */
         InboundHook: {
             /** Format: uuid */
@@ -3455,6 +3488,7 @@ export interface components {
             kind?: string;
             /** @description Rendered head template — {from} {subject} {kind} {key}; empty = default */
             header_template?: string;
+            payload_map?: components["schemas"]["InboundPayloadMap"];
             /** @description first 8 chars of the token hash */
             token_hint: string;
             /** @description rlh_... — only present on create/rotate */
@@ -9020,6 +9054,7 @@ export interface operations {
                     kind?: string;
                     /** @description Rendered head line; {from} {subject} {kind} {key} placeholders. Empty = the default '`kind` **from** — *subject*' */
                     header_template?: string;
+                    payload_map?: components["schemas"]["InboundPayloadMap"];
                 };
             };
         };
@@ -9081,6 +9116,7 @@ export interface operations {
                     kind?: string;
                     /** @description {from} {subject} {kind} {key} placeholders — send '' to restore the default head */
                     header_template?: string;
+                    payload_map?: components["schemas"]["InboundPayloadMap"];
                 };
             };
         };
