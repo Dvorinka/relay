@@ -401,6 +401,7 @@ type Repository struct {
 	DefaultBranch  string             `json:"default_branch"`
 	LinkedBy       pgtype.UUID        `json:"linked_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Provider       string             `json:"provider"`
 }
 
 type SavedFilter struct {
