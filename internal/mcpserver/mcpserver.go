@@ -39,6 +39,7 @@ import (
 	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/github"
 	"github.com/Dvorinka/relay/internal/ideas"
+	"github.com/Dvorinka/relay/internal/issues"
 	"github.com/Dvorinka/relay/internal/journal"
 	"github.com/Dvorinka/relay/internal/localfiles"
 	"github.com/Dvorinka/relay/internal/mentions"
@@ -2482,8 +2483,8 @@ func (s *Service) createIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	i, err := s.q.CreateIssueForAgent(ctx, db.CreateIssueForAgentParams{
 		ProjectID: pid, Number: n, Title: title,
-		Description: req.GetString("description", ""),
-		Priority:    prio, AgentID: agent(ctx).ID,
+		Description: req.GetString("description", ""), Status: "todo",
+		Priority: prio, AgentID: agent(ctx).ID,
 	})
 	if err != nil {
 		return errResult(err)
@@ -5188,13 +5189,17 @@ func (s *Service) ideaToIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	if desc == "" {
 		desc = i.Summary
 	}
+	projectKey, err := s.projectKey(ctx, i.ProjectID)
+	if err != nil {
+		return errResult(err)
+	}
 	num, err := s.q.NextIssueNumber(ctx, i.ProjectID)
 	if err != nil {
 		return errResult(err)
 	}
 	issue, err := s.q.CreateIssueForAgent(ctx, db.CreateIssueForAgentParams{
 		ProjectID: i.ProjectID, Number: num, Title: title,
-		Description: desc, Priority: "medium",
+		Description: desc, Status: "backlog", Priority: "medium",
 		AgentID: agent(ctx).ID,
 	})
 	if err != nil {
@@ -5203,6 +5208,7 @@ func (s *Service) ideaToIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	_, _ = s.q.CreateIssueConversation(ctx, db.CreateIssueConversationParams{
 		ProjectID: i.ProjectID, IssueID: issue.ID,
 	})
+	issues.PublishCreated(s.Bus, issue, projectKey)
 	if updated, err := s.q.UpdateIdea(ctx, db.UpdateIdeaParams{
 		ID:     id,
 		Status: pgtype.Text{String: "converted", Valid: true},

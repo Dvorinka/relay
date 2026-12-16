@@ -398,7 +398,8 @@ it firms up, `idea_to_issue` converts it into a backlog issue (needs
 string. CLI: `ideas` / `idea` / `idea-new` / `idea-set` / `idea-del` /
 `idea-promote`. Lifecycle changes emit `idea.created` / `idea.updated` /
 `idea.deleted` metadata events (id/title/status/project, never the scene or
-summary); refetch the idea when one matters.
+summary); conversion also emits the created issue's normal `issue.created`
+event. Refetch the idea or issue when one matters.
 
 Two scene shapes coexist under `scene`:
 

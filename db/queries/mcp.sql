@@ -233,7 +233,7 @@ select * from attachments where id = sqlc.arg(id);
 -- name: CreateIssueForAgent :one
 insert into issues (project_id, number, title, description, status, priority, assignee_id, created_by, agent_id)
 values (sqlc.arg(project_id), sqlc.arg(number), sqlc.arg(title), sqlc.arg(description),
-        'todo', sqlc.arg(priority), null, null, sqlc.arg(agent_id))
+        sqlc.arg(status), sqlc.arg(priority), null, null, sqlc.arg(agent_id))
 returning *;
 
 -- name: RecordIssueActivityAgent :exec
