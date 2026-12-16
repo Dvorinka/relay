@@ -1930,13 +1930,19 @@ func (s *Service) onCIEvent(ctx context.Context, event string, body []byte, p we
 	var detail struct {
 		WorkflowRun *struct {
 			ID         int64  `json:"id"`
+			Name       string `json:"name"`
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
+			HeadSHA    string `json:"head_sha"`
+			HTMLURL    string `json:"html_url"`
 		} `json:"workflow_run"`
 		CheckRun *struct {
 			ID         int64  `json:"id"`
+			Name       string `json:"name"`
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
+			HeadSHA    string `json:"head_sha"`
+			HTMLURL    string `json:"html_url"`
 		} `json:"check_run"`
 		DeploymentStatus *struct {
 			State       string `json:"state"`
@@ -1952,12 +1958,20 @@ func (s *Service) onCIEvent(ctx context.Context, event string, body []byte, p we
 		"kind": event,
 	}
 	if detail.WorkflowRun != nil {
+		data["run_id"] = detail.WorkflowRun.ID
+		data["name"] = detail.WorkflowRun.Name
 		data["status"] = detail.WorkflowRun.Status
 		data["conclusion"] = detail.WorkflowRun.Conclusion
+		data["head_sha"] = detail.WorkflowRun.HeadSHA
+		data["url"] = detail.WorkflowRun.HTMLURL
 	}
 	if detail.CheckRun != nil {
+		data["check_run_id"] = detail.CheckRun.ID
+		data["name"] = detail.CheckRun.Name
 		data["status"] = detail.CheckRun.Status
 		data["conclusion"] = detail.CheckRun.Conclusion
+		data["head_sha"] = detail.CheckRun.HeadSHA
+		data["url"] = detail.CheckRun.HTMLURL
 	}
 	if detail.DeploymentStatus != nil {
 		data["status"] = detail.DeploymentStatus.State

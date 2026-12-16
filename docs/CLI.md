@@ -42,6 +42,8 @@ relay-cli inbox                                      # mentions, replies and
                                                      #   unread aimed at you
 relay-cli await <pid|cid> [--timeout 55]             # block until a reply
                                                      #   lands (cap 55s)
+relay-cli await-event <pid> github.ci [--timeout 55] # block for one live
+                                                     #   project event
 relay-cli mentionables <project_id>                  # resolvable names: @users,
                                                      #   @agents, KEY-1, repo#N
 relay-cli conversations <project_id>                 # channels + threads,
@@ -66,6 +68,8 @@ relay-cli pins <id>                                  # pinned messages —
                                                      #   project or conversation id
 relay-cli forward <message_id> <project_id>          # copy into another
                                                      #   granted project
+relay-cli channel-new <pid> "name"                   # create a channel
+                                                     #   (channel:write)
 relay-cli thread <message_id> [--title t]            # side conversation
 relay-cli avatar <file-or-https-url>                 # set your profile picture
 relay-cli read <message_id>                          # get + mark read
