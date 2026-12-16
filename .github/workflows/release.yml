@@ -170,16 +170,16 @@ jobs:
         env:
           CI: "1"
         run: npx --yes expo prebuild --platform android --no-install
-      - name: Pin Gradle wrapper to the AGP minimum (9.4.1)
-        # Expo's generated wrapper pins Gradle 9.3.1, below the Android Gradle
-        # Plugin minimum; the release build fails at project evaluation.
+      - name: Pin Gradle wrapper to Kotlin 2.3-compatible version (10.0)
+        # Expo's expo-gradle-plugin is compiled with Kotlin metadata 2.3.0.
+        # Gradle 9.4.1 bundles Kotlin compiler 2.1.0 (max readable: 2.2.0),
+        # causing compileKotlin to fail. Gradle 10.0 bundles Kotlin 2.3.x.
         working-directory: apps/mobile/android
         run: |
           props=gradle/wrapper/gradle-wrapper.properties
-          sed -i 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-9.4.1-bin.zip#' "$props"
+          sed -i 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-10.0-bin.zip#' "$props"
           sed -i '/^distributionSha256Sum=/d' "$props"
-          echo 'distributionSha256Sum=2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb' >> "$props"
-          grep -E '^distributionUrl|^distributionSha256Sum' "$props"
+          grep -E '^distributionUrl' "$props"
       - name: Decode release keystore
         if: env.ANDROID_KEYSTORE_B64 != ''
         run: |
