@@ -43,6 +43,16 @@ type Config struct {
 	// registered GitHub App. Installation tokens take precedence once an app exists.
 	GitHubToken string
 
+	// GitLab personal access token and base URL for GitLab-linked repositories.
+	// Defaults to https://gitlab.com/api/v4 when the token is set.
+	GitLabToken    string
+	GitLabBaseURL  string
+
+	// Bitbucket app password / OAuth token and base URL for Bitbucket-linked
+	// repositories. Defaults to https://api.bitbucket.org/2.0.
+	BitbucketToken    string
+	BitbucketBaseURL  string
+
 	// Transactional mail: Resend for the hosted tier, SMTP for self-hosters,
 	// log mailer when neither is set.
 	ResendAPIKey string
@@ -85,6 +95,11 @@ func Load() (Config, error) {
 		StorageMaxUploadMiB: int64(getInt("STORAGE_MAX_UPLOAD_MIB", 25)),
 		StoragePresignTTL:   getInt("STORAGE_PRESIGN_TTL", 300),
 		GitHubToken:         os.Getenv("GITHUB_TOKEN"),
+
+		GitLabToken:    os.Getenv("GITLAB_TOKEN"),
+		GitLabBaseURL:  getEnv("GITLAB_BASE_URL", "https://gitlab.com/api/v4"),
+		BitbucketToken: os.Getenv("BITBUCKET_TOKEN"),
+		BitbucketBaseURL: getEnv("BITBUCKET_BASE_URL", "https://api.bitbucket.org/2.0"),
 
 		ResendAPIKey: os.Getenv("RESEND_API_KEY"),
 		ResendFrom:   getEnv("RESEND_FROM", "Relay <onboarding@resend.dev>"),
