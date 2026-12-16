@@ -505,7 +505,7 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   threads and orphaned staged attachments (row + storage object) —
   replaces reliance on the listThreads lazy sweep.
 
-## Phase 26 — desktop & mobile parity ◐
+## Phase 26 — desktop & mobile parity ☑
 
 - **Linux tray**: shipped — `tray_linux.go` speaks StatusNotifierItem over
   D-Bus via fyne/systray (pure Go, already an indirect dep). KDE/wlroots
@@ -519,7 +519,9 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
 - **Mobile parity**: audited — the Expo app is a WebView shell around the
   SPA, so pulls/reviews/hooks/typing/search all inherit automatically.
   `deepLinkPath` already allows `/app/*`; share intent + notification
-  bridge work. Remaining: gesture-path polish (long-press toolbars).
+  bridge work. Gesture polish shipped: touch holds open a constrained
+  floating toolbar, ordinary taps stay inert, and swipe reply/thread paths
+  remain distinct.
 - **Deep links**: verified — `deepLinkRoute` allows `/app/**` including
   `/app/pulls`, `?pr=` and `?thread=` params ride along in the query.
 - **GitHub deploy/release events**: `deployment_status` + `release`
