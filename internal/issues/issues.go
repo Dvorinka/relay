@@ -847,3 +847,17 @@ func (s *Service) publish(projectID pgtype.UUID, typ string, data gin.H) {
 	pid, _ := uuid.FromBytes(projectID.Bytes[:])
 	s.Bus.Publish(events.Event{Type: typ, ProjectID: pid, Data: map[string]any{"issue": data}})
 }
+
+// PublishCreated emits the canonical issue.created event for creation paths
+// outside the issues service itself (idea conversion). The payload uses the
+// REST issue shape with empty optional decorations; subscribers refetch for
+// labels, assignees, or GitHub detail.
+func PublishCreated(hub *events.Hub, i db.Issue, projectKey string) {
+	if hub == nil {
+		return
+	}
+	pid, _ := uuid.FromBytes(i.ProjectID.Bytes[:])
+	hub.Publish(events.Event{Type: "issue.created", ProjectID: pid,
+		Data: map[string]any{"issue": issueJSON(i, pgtype.Text{}, pgtype.Text{}, nil,
+			projectKey, pgtype.Text{}, pgtype.Text{}, nil)}})
+}

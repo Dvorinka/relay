@@ -438,7 +438,7 @@ func (q *Queries) CreateAgentMessage(ctx context.Context, arg CreateAgentMessage
 const createIssueForAgent = `-- name: CreateIssueForAgent :one
 insert into issues (project_id, number, title, description, status, priority, assignee_id, created_by, agent_id)
 values ($1, $2, $3, $4,
-        'todo', $5, null, null, $6)
+        $5, $6, null, null, $7)
 returning id, project_id, number, title, description, status, priority, assignee_id, agent_id, created_by, created_at, updated_at, github_node_id, github_repo_id, github_number, origin, github_kind, github_state, github_url, github_author, github_avatar_url, github_updated_at
 `
 
@@ -447,6 +447,7 @@ type CreateIssueForAgentParams struct {
 	Number      int32       `json:"number"`
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
+	Status      string      `json:"status"`
 	Priority    string      `json:"priority"`
 	AgentID     pgtype.UUID `json:"agent_id"`
 }
@@ -457,6 +458,7 @@ func (q *Queries) CreateIssueForAgent(ctx context.Context, arg CreateIssueForAge
 		arg.Number,
 		arg.Title,
 		arg.Description,
+		arg.Status,
 		arg.Priority,
 		arg.AgentID,
 	)

@@ -539,6 +539,8 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   `attachment.created`, and drops impossible `project.created`. Idea events
   cover REST/MCP create, update, conversion and delete, carry metadata only
   (never scenes or summaries), and require `brief:read` on agent streams.
+  Idea-to-issue conversion now emits the created issue's `issue.created`
+  event as well, and MCP conversion honors the documented backlog lane.
 - **Slack/Discord import**: last resort — outbound webhooks + inbound
   hooks already bridge most workflows.
 

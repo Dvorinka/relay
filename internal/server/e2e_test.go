@@ -480,6 +480,44 @@ func TestCanonicalFlow(t *testing.T) {
 			Idea map[string]any `json:"idea"`
 		} `json:"data"`
 	}
+	// Conversion publishes two domain facts. The outbound worker deliberately
+	// delivers events concurrently, so assert the pair as a set rather than
+	// inventing ordering the transport does not guarantee.
+	waitConversion := func(label, ideaID, issueTitle string) {
+		t.Helper()
+		seenIssue, seenIdea := false, false
+		timeout := time.After(10 * time.Second)
+		for !seenIssue || !seenIdea {
+			select {
+			case d = <-received:
+				var env struct {
+					Data map[string]map[string]any `json:"data"`
+				}
+				if err := json.Unmarshal(d.body, &env); err != nil {
+					t.Fatalf("%s conversion payload: %v", label, err)
+				}
+				switch d.typ {
+				case "issue.created":
+					issue := env.Data["issue"]
+					if issue["id"] == nil || issue["project_id"] != projID ||
+						issue["title"] != issueTitle || issue["status"] != "backlog" {
+						t.Fatalf("%s conversion issue payload = %s", label, d.body)
+					}
+					seenIssue = true
+				case "idea.updated":
+					idea := env.Data["idea"]
+					if idea["id"] != ideaID || idea["status"] != "converted" {
+						t.Fatalf("%s conversion idea payload = %s", label, d.body)
+					}
+					seenIdea = true
+				default:
+					t.Fatalf("%s conversion unexpected delivery type = %q", label, d.typ)
+				}
+			case <-timeout:
+				t.Fatalf("%s conversion deliveries incomplete: issue=%v idea=%v", label, seenIssue, seenIdea)
+			}
+		}
+	}
 	select {
 	case d = <-received:
 		if d.typ != "idea.created" {
@@ -505,18 +543,7 @@ func TestCanonicalFlow(t *testing.T) {
 	if code != 201 {
 		t.Fatalf("idea convert: %d %v", code, conv)
 	}
-	select {
-	case d = <-received:
-		if d.typ != "idea.updated" {
-			t.Fatalf("idea convert delivery type = %q", d.typ)
-		}
-		if err := json.Unmarshal(d.body, &ideaEnv); err != nil ||
-			ideaEnv.Data.Idea["status"] != "converted" {
-			t.Fatalf("idea converted payload = %s", d.body)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no conversion idea.updated delivery within 10s")
-	}
+	waitConversion("rest", ideaID, "webhook idea")
 	code, upd := c.call("PATCH", "/api/ideas/"+ideaID,
 		`{"title":"webhook idea v2","status":"archived"}`)
 	if code != 200 {
@@ -571,18 +598,7 @@ func TestCanonicalFlow(t *testing.T) {
 	_, env = c.mcp(token, sid, "74", "tools/call", fmt.Sprintf(
 		`{"name":"idea_to_issue","arguments":{"idea_id":%q}}`, mcpIdeaID))
 	mcpToolResult(t, env)
-	select {
-	case d = <-received:
-		if d.typ != "idea.updated" {
-			t.Fatalf("mcp idea conversion delivery type = %q", d.typ)
-		}
-		if err := json.Unmarshal(d.body, &ideaEnv); err != nil ||
-			ideaEnv.Data.Idea["status"] != "converted" {
-			t.Fatalf("mcp idea converted payload = %s", d.body)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no MCP conversion idea.updated delivery within 10s")
-	}
+	waitConversion("mcp", mcpIdeaID, "agent webhook idea")
 	_, env = c.mcp(token, sid, "72", "tools/call", fmt.Sprintf(
 		`{"name":"update_idea","arguments":{"idea_id":%q,"title":"agent webhook idea v2"}}`, mcpIdeaID))
 	mcpToolResult(t, env)
@@ -604,6 +620,38 @@ func TestCanonicalFlow(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no MCP idea.deleted delivery within 10s")
+	}
+
+	// Platform-wide ideas still have no project idea audience, but converting
+	// one into a project issue must publish the resulting issue to that project.
+	code, platformIdea := c.call("POST", "/api/workspaces/"+wsID+"/ideas",
+		`{"title":"platform conversion idea"}`)
+	if code != 201 {
+		t.Fatalf("platform idea create: %d %v", code, platformIdea)
+	}
+	code, platformConv := c.call("POST", "/api/ideas/"+platformIdea["id"].(string)+"/convert",
+		fmt.Sprintf(`{"kind":"issue","project_id":%q}`, projID))
+	if code != 201 {
+		t.Fatalf("platform idea convert: %d %v", code, platformConv)
+	}
+	select {
+	case d = <-received:
+		if d.typ != "issue.created" {
+			t.Fatalf("platform conversion delivery type = %q", d.typ)
+		}
+		var env struct {
+			Data map[string]map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(d.body, &env); err != nil {
+			t.Fatalf("platform conversion payload: %v", err)
+		}
+		issue := env.Data["issue"]
+		if issue["project_id"] != projID || issue["title"] != "platform conversion idea" ||
+			!strings.HasPrefix(issue["key"].(string), "E2E-") {
+			t.Fatalf("platform conversion issue payload = %s", d.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no platform conversion issue.created delivery within 10s")
 	}
 
 	// synthetic test event queues through the same path

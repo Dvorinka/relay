@@ -14,6 +14,7 @@ import (
 	"github.com/Dvorinka/relay/internal/db"
 	"github.com/Dvorinka/relay/internal/events"
 	"github.com/Dvorinka/relay/internal/httpx"
+	"github.com/Dvorinka/relay/internal/issues"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -325,6 +326,7 @@ func (s *Service) handleConvert(c *gin.Context) {
 	switch req.Kind {
 	case "issue":
 		pid := i.ProjectID
+		projectKey := i.ProjectKey.String
 		if !pid.Valid {
 			// platform-wide ideas pick a target project at convert time
 			p, ok := s.projectInWorkspace(c, i.WorkspaceID, req.ProjectID)
@@ -336,6 +338,7 @@ func (s *Service) handleConvert(c *gin.Context) {
 				return
 			}
 			pid = p.ID
+			projectKey = p.Key
 		}
 		num, err := s.q.NextIssueNumber(c.Request.Context(), pid)
 		if err != nil {
@@ -354,6 +357,7 @@ func (s *Service) handleConvert(c *gin.Context) {
 		_, _ = s.q.CreateIssueConversation(c.Request.Context(), db.CreateIssueConversationParams{
 			ProjectID: pid, IssueID: issue.ID,
 		})
+		issues.PublishCreated(s.Bus, issue, projectKey)
 		s.markConverted(c, i.ID)
 		c.JSON(http.StatusCreated, gin.H{
 			"issue": gin.H{"id": issue.ID.String(), "number": issue.Number},
