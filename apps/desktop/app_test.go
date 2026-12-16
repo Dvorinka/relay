@@ -1,15 +1,18 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"testing/fstest"
 
 	"github.com/wailsapp/wails/v2/pkg/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options"
 	assetserveropts "github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
@@ -309,5 +312,103 @@ func TestDesktopOpen(t *testing.T) {
 	app2.ServeHTTP(rr, httptest.NewRequest("GET", "/~desktop-open?u=/api/x", nil))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("relative URL without server: got %d", rr.Code)
+	}
+}
+
+func TestDesktopWindowMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	app := &App{cfg: &Config{}}
+	app.handler.Store(app.buildHandler())
+
+	get := func() (int, map[string]any) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		app.ServeHTTP(rr, httptest.NewRequest("GET", "/~desktop-window", nil))
+		var body map[string]any
+		if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+			t.Fatalf("window mode GET returned non-JSON: %v", err)
+		}
+		return rr.Code, body
+	}
+	post := func(path string) (int, map[string]any) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		app.ServeHTTP(rr, httptest.NewRequest("POST", path, nil))
+		var body map[string]any
+		if rr.Header().Get("Content-Type") == "application/json" {
+			_ = json.NewDecoder(rr.Body).Decode(&body)
+		}
+		return rr.Code, body
+	}
+
+	code, body := get()
+	if code != http.StatusOK || body["fullscreen"] != false || body["always_on_top"] != false {
+		t.Fatalf("initial window mode: %d %v", code, body)
+	}
+
+	code, body = post("/~desktop-window?fullscreen=1")
+	if code != http.StatusOK || body["fullscreen"] != true || body["always_on_top"] != false {
+		t.Fatalf("fullscreen update: %d %v", code, body)
+	}
+	if !app.cfg.WindowFullscreen || app.cfg.WindowAlwaysOnTop {
+		t.Fatalf("fullscreen not persisted independently: %+v", app.cfg)
+	}
+
+	code, body = post("/~desktop-window?always_on_top=1")
+	if code != http.StatusOK || body["fullscreen"] != true || body["always_on_top"] != true {
+		t.Fatalf("always-on-top update: %d %v", code, body)
+	}
+
+	code, body = post("/~desktop-window?fullscreen=0")
+	if code != http.StatusOK || body["fullscreen"] != false || body["always_on_top"] != true {
+		t.Fatalf("independent clear: %d %v", code, body)
+	}
+
+	raw, err := os.ReadFile(mustConfigPath(t))
+	if err != nil {
+		t.Fatalf("config not written: %v", err)
+	}
+	var saved Config
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("saved config malformed: %v", err)
+	}
+	if saved.WindowFullscreen || !saved.WindowAlwaysOnTop {
+		t.Fatalf("saved window flags = %+v", saved)
+	}
+
+	if code, _ := post("/~desktop-window?fullscreen=perhaps"); code != http.StatusBadRequest {
+		t.Fatalf("malformed fullscreen accepted: %d", code)
+	}
+	if code, _ := post("/~desktop-window?always_on_top=perhaps"); code != http.StatusBadRequest {
+		t.Fatalf("malformed always_on_top accepted: %d", code)
+	}
+
+	code, _ = post("/~desktop-window?fullscreen=1&always_on_top=perhaps")
+	if code != http.StatusBadRequest {
+		t.Fatalf("mixed malformed update accepted: %d", code)
+	}
+	code, body = get()
+	if code != http.StatusOK || body["fullscreen"] != false || body["always_on_top"] != true {
+		t.Fatalf("rejected mixed update half-applied: %d %v", code, body)
+	}
+}
+
+func mustConfigPath(t *testing.T) string {
+	t.Helper()
+	path, err := configPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestInitialWindowStartState(t *testing.T) {
+	if got := initialWindowStartState(true); got != options.Fullscreen {
+		t.Fatalf("fullscreen start state = %v", got)
+	}
+	if got := initialWindowStartState(false); got != options.Normal {
+		t.Fatalf("normal start state = %v", got)
 	}
 }

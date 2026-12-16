@@ -511,8 +511,11 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   D-Bus via fyne/systray (pure Go, already an indirect dep). KDE/wlroots
   render natively; GNOME needs an AppIndicator extension, otherwise the
   icon silently never appears. macOS keeps dock conventions.
-- **Fullscreen/kiosk + always-on-top toggles** for the desktop shell
-  (requested in the activity feed).
+- **Fullscreen/kiosk + always-on-top toggles**: shipped — Settings →
+  Desktop persists both window preferences in the shell config, applies
+  them live through Wails, and restores them at launch. Fullscreen plus
+  always-on-top is the supported kiosk-style combination (not a claim of
+  restrictive OS kiosk lockdown).
 - **Mobile parity**: audited — the Expo app is a WebView shell around the
   SPA, so pulls/reviews/hooks/typing/search all inherit automatically.
   `deepLinkPath` already allows `/app/*`; share intent + notification

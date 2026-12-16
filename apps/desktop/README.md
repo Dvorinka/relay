@@ -24,11 +24,22 @@ a "Can't reach the Relay server" page instead of a bare 502: it retries every
 mode keeps `server_url` in the config, so reconnecting after the outage
 doesn't mean retyping the URL.
 
+## Window mode
+
+Settings → Desktop exposes two shell-owned preferences: **Fullscreen / kiosk
+mode** and **Always on top**. Both apply immediately, persist in
+`relay-desktop.json`, and are passed to Wails on the next launch. Enabling
+both is the supported kiosk-style combination for dashboards and wall
+displays; it is not a restrictive OS kiosk lockdown — the user can still
+leave fullscreen through normal window-manager controls.
+
 ## Build
 
 ```bash
-# Linux (needs libgtk-3-dev + libwebkit2gtk)
-wails build
+# Linux (needs libgtk-3-dev + libwebkit2gtk-4.1-dev; the tag selects
+# Wails' modern libsoup3/webview shim — without it Linux POSTs can degrade
+# to GETs through the legacy webkit2gtk-4.0 compatibility path)
+wails build -tags webkit2_41
 
 # Windows from Linux/macOS (needs mingw-w64)
 wails build -platform windows/amd64 -o relay-desktop.exe
