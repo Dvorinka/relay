@@ -300,6 +300,18 @@ func (s *Service) githubClient(ctx context.Context) (*Client, error) {
 		s.mu.Unlock()
 		return c, nil
 	}
+	app, err := s.q.GetGitHubApp(ctx)
+	if err == nil {
+		key, err := open(app.PrivateKeyEnc, s.cfg.AuthSecret)
+		if err != nil {
+			return nil, err
+		}
+		c := NewClient(app.AppID, key)
+		s.mu.Lock()
+		s.client = c
+		s.mu.Unlock()
+		return c, nil
+	}
 	// Local-gh fallback: self-hosted/dev installs without an app use the
 	// operator's `gh auth token` as a PAT — same REST surface, zero setup.
 	if tok, err := ghCLIToken(ctx); err == nil && tok != "" {
@@ -310,19 +322,7 @@ func (s *Service) githubClient(ctx context.Context) (*Client, error) {
 		s.log.Info("github auth via local gh CLI")
 		return c, nil
 	}
-	app, err := s.q.GetGitHubApp(ctx)
-	if err != nil {
-		return nil, errors.New("github app not registered")
-	}
-	key, err := open(app.PrivateKeyEnc, s.cfg.AuthSecret)
-	if err != nil {
-		return nil, err
-	}
-	c := NewClient(app.AppID, key)
-	s.mu.Lock()
-	s.client = c
-	s.mu.Unlock()
-	return c, nil
+	return nil, errors.New("github app not registered")
 }
 
 func (s *Service) resetClient() {
