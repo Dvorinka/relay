@@ -275,12 +275,14 @@ func (s *Service) handleAgentStream(c *gin.Context) {
 			}
 			// scope gate — drop events for projects the agent has no grant on.
 			// The query left-joins, so ungranted projects return empty scopes
-			// rather than an error; the grant check is the non-empty set.
+			// rather than an error. The event type then picks the narrowest
+			// required scope: message events carry bodies, so any-project-grant
+			// is not enough to receive them.
 			pid := pgtype.UUID{Bytes: e.ProjectID, Valid: true}
 			scopes, err := s.q.AgentScopeForProject(ctx, db.AgentScopeForProjectParams{
 				ProjectID: pid, AgentID: agent.ID,
 			})
-			if err != nil || len(scopes) == 0 {
+			if err != nil || !events.ScopeGranted(scopes, events.RequiredScope(e.Type)) {
 				continue
 			}
 			data, _ := json.Marshal(e)

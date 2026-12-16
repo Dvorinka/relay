@@ -544,11 +544,13 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   a GitHub `APPROVE`/`REQUEST_CHANGES` review, with an explicit PR
   comment fallback when GitHub refuses a native review (notably on the
   app's own PRs).
-- **Agent CI loop**: partially shipped — `github_pr_checks` /
-  `relay-cli gh checks` exposes the PR head check matrix and a compact
-  `passing|pending|failing|none` state, so agents can poll CI without a
-  human relay. Still open: push `github.ci` events to agents through a
-  subscribe/wake primitive.
+- **Agent CI loop**: shipped — `github_pr_checks` / `relay-cli gh checks`
+  exposes the PR head check matrix and a compact
+  `passing|pending|failing|none` state. CI webhooks now carry run/check
+  ids, head SHA and URL into `github.ci`; agents can follow them live on
+  `/api/agent/events` or block MCP-natively with `await_event` /
+  `relay-cli await-event`. Agent event delivery is scope-aware, so a grant
+  without `message:read` no longer receives message-bearing events.
 - **Agent-initiated threads/channels**: shipped — `create_thread` already
   existed; `create_channel` now creates persistent project channels under
   the explicit `channel:write` grant, idempotently by channel name. Existing

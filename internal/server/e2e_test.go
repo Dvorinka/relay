@@ -2457,7 +2457,7 @@ func TestMCPAgentSurface(t *testing.T) {
 	if anns["reply"] == nil {
 		t.Fatal("reply alias not registered")
 	}
-	for _, name := range []string{"get_messages", "activity", "list_unread", "whoami", "await_review", "await_message", "inbox", "search_messages", "list_issues"} {
+	for _, name := range []string{"get_messages", "activity", "list_unread", "whoami", "await_review", "await_message", "await_event", "inbox", "search_messages", "list_issues"} {
 		a := anns[name]
 		if a == nil || a["readOnlyHint"] != true || a["destructiveHint"] == true {
 			t.Fatalf("%s annotations = %v, want readOnly+non-destructive", name, a)
@@ -2521,6 +2521,41 @@ func TestMCPAgentSurface(t *testing.T) {
 	code, chans := c.call("GET", "/api/projects/"+projID+"/channels", "")
 	if code != 200 || len(chans["channels"].([]any)) != 1 {
 		t.Fatalf("agent-created channel missing from REST list: %d %v", code, chans)
+	}
+
+	// --- await_event: scope-specific denial, then live channel wake ---
+	env = callTool("45", "await_event",
+		fmt.Sprintf(`{"project_id":%q,"event_type":"review.created","timeout_s":1}`, projID))
+	if got := toolText(env); got != "missing scope: review:read" {
+		t.Fatalf("await_event without event scope = %q", got)
+	}
+	type eventWait struct{ env map[string]any }
+	eventDone := make(chan eventWait, 1)
+	go func() {
+		_, env := c.mcp(token, sid, "46", "tools/call",
+			fmt.Sprintf(`{"name":"await_event","arguments":{"project_id":%q,"event_type":"channel.created","timeout_s":15}}`, projID))
+		eventDone <- eventWait{env}
+	}()
+	time.Sleep(400 * time.Millisecond)
+	env = callTool("47", "create_channel",
+		fmt.Sprintf(`{"project_id":%q,"name":"ci alerts"}`, projID))
+	if toolMap(env)["created"] != true {
+		t.Fatalf("second create_channel = %v", toolMap(env))
+	}
+	select {
+	case got := <-eventDone:
+		res := toolMap(got.env)
+		if res["status"] != "event" {
+			t.Fatalf("await_event live = %v", res)
+		}
+		ev, _ := res["event"].(map[string]any)
+		data, _ := ev["data"].(map[string]any)
+		ch, _ := data["channel"].(map[string]any)
+		if ev["type"] != "channel.created" || ch["name"] != "ci alerts" {
+			t.Fatalf("await_event delivered %v", ev)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("await_event did not deliver channel.created")
 	}
 
 	// --- reply alias posts as child of reply_to with no conversation_id ---

@@ -8,6 +8,7 @@
 //	relay-cli conversations <project_id>
 //	relay-cli messages <project_id|conversation_id> [--conv <id>] [--limit 30]
 //	relay-cli read <message_id>        (also marks the message read)
+//	relay-cli await-event <project_id> <event_type>
 //	relay-cli say <project_id> "text" [--reply <message_id>] [--attach f.png] [--silent]
 //	relay-cli typing <project_id|conversation_id>
 //	relay-cli react <message_id> <emoji>
@@ -690,6 +691,14 @@ func render(kind string, raw json.RawMessage) {
 		fmt.Printf("%s %s  %s\n  %s\n", str(m, "id"),
 			str(asMap(m["author"]), "name"), fmtTime(m["created_at"]),
 			truncate(str(m, "body"), 140))
+	case "event":
+		if str(top, "status") != "event" {
+			fmt.Println("no event within timeout")
+			break
+		}
+		e := asMap(top["event"])
+		data := asMap(e["data"])
+		fmt.Printf("%s  %s  %s\n", str(e, "type"), str(e, "project_id"), eventSummary(data))
 	case "mentionables":
 		for _, u := range list(top, "users") {
 			fmt.Printf("@%s\n", str(asMap(u), "name"))
@@ -767,6 +776,7 @@ Chat
   unread                                per-conversation unread breakdown
   inbox                                 mentions, replies and unread aimed at you
   await <project_id|conversation_id>    block until a reply lands (--timeout s)
+  await-event <project_id> <event_type>  block until a live project event arrives
   conversations <project_id>            list conversations (id, kind, name, unread)
   mentionables <project_id>             names that resolve: @users, @agents, KEY-1, repo#N
   messages <project_id|conversation_id> list messages (--tags t, --before id to paginate)
@@ -952,6 +962,13 @@ Environment: RELAY_URL, RELAY_TOKEN.
 			a["project_id"] = need(args, 1, "project_id or conversation_id")
 		}
 		run("await", "await_message", a)
+
+	case "await-event":
+		run("event", "await_event", map[string]any{
+			"project_id": projectID(s, need(args, 1, "project_id")),
+			"event_type": need(args, 2, "event_type"),
+			"timeout_s":  *flagTimeout,
+		})
 
 	case "unread":
 		// Prefer the server-side rollup (one call); fall back to composing
@@ -1894,6 +1911,22 @@ func streamEvents(s *session) {
 
 // eventSummary distils an event payload to one line for the human view.
 func eventSummary(d map[string]any) string {
+	if repo := str(d, "repo"); repo != "" {
+		out := repo + " " + str(d, "kind")
+		if v := str(d, "name"); v != "" {
+			out += " " + v
+		}
+		if v := str(d, "status"); v != "" {
+			out += " " + v
+		}
+		if v := str(d, "conclusion"); v != "" {
+			out += "/" + v
+		}
+		return out
+	}
+	if ch := asMap(d["channel"]); ch != nil {
+		return str(ch, "name")
+	}
 	if m := asMap(d["message"]); m != nil {
 		return str(asMap(m["author"]), "name") + ": " + truncate(str(m, "body"), 80)
 	}
@@ -2001,8 +2034,8 @@ func atoi(s string) int {
 }
 
 func completionScript(shell string) string {
-	cmds := "guide whoami projects project activity unread inbox await conversations mentionables messages read say react msg-edit msg-del " +
-		"pin unpin pins forward thread avatar issues " +
+	cmds := "guide whoami projects project activity unread inbox await await-event conversations mentionables messages read say react msg-edit msg-del " +
+		"pin unpin pins forward thread channel-new avatar issues " +
 		"issue issue-new issue-set todos todo-add todo-done todo-undo todo-del " +
 		"todo-set todo-sync work-start work-stop ask resolve events " +
 		"search files file-read attach gh reviews review review-submit review-await " +

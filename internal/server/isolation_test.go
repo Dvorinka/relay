@@ -6,10 +6,12 @@ package server
 // harness as e2e_test.go — real Postgres via RELAY_TEST_DATABASE_URL.
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,8 +25,8 @@ import (
 	"github.com/Dvorinka/relay/internal/config"
 	"github.com/Dvorinka/relay/internal/secrets"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pressly/goose/v3"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"go.uber.org/zap"
 )
 
@@ -472,3 +474,183 @@ func TestGitHubInstallBinding(t *testing.T) {
 	}
 }
 
+// Agent SSE is scope-aware, not merely grant-aware: an issue-only agent may
+// receive issue lifecycle events but must never receive message-bearing bus
+// frames for the same project.
+func TestAgentEventStreamHonorsScopes(t *testing.T) {
+	_, base := newIsolationServer(t)
+	c := &e2eClient{t: t, base: base}
+	registerUser(t, c, "evscope")
+	wsID := makeWorkspace(t, c, "Event Scope WS")
+	projID := makeProject(t, c, wsID, "EVS", "Event Scope")
+
+	code, agent := c.call("POST", "/api/workspaces/"+wsID+"/agents",
+		`{"name":"Issue Listener","review_mode":"notify"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("agent: %d %v", code, agent)
+	}
+	agentID := agent["id"].(string)
+	code, _ = c.call("PUT", fmt.Sprintf("/api/agents/%s/projects/%s", agentID, projID),
+		`{"scopes":["issue:read"]}`)
+	if code != 200 {
+		t.Fatalf("grant: %d", code)
+	}
+	code, tok := c.call("POST", fmt.Sprintf("/api/agents/%s/tokens", agentID), `{"name":"events"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("mint: %d %v", code, tok)
+	}
+
+	req, err := http.NewRequest("GET", base+"/api/agent/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok["token"].(string))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != 200 {
+		t.Fatalf("agent events = %d", res.StatusCode)
+	}
+	type frame struct {
+		Type string `json:"type"`
+	}
+	frames := make(chan frame, 8)
+	go func() {
+		sc := bufio.NewScanner(res.Body)
+		for sc.Scan() {
+			data, ok := strings.CutPrefix(sc.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var f frame
+			if json.Unmarshal([]byte(data), &f) == nil {
+				frames <- f
+			}
+		}
+	}()
+	time.Sleep(300 * time.Millisecond) // let the handler subscribe to the hub
+
+	code, issue := c.call("POST", "/api/projects/"+projID+"/issues",
+		`{"title":"scoped issue event"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("issue create: %d %v", code, issue)
+	}
+	select {
+	case f := <-frames:
+		if f.Type != "issue.created" {
+			t.Fatalf("first event = %q, want issue.created", f.Type)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("issue-scoped agent did not receive issue.created")
+	}
+
+	code, conv := c.call("GET", "/api/projects/"+projID+"/conversation", "")
+	if code != 200 {
+		t.Fatalf("conversation: %d %v", code, conv)
+	}
+	code, msg := c.call("POST", "/api/conversations/"+conv["id"].(string)+"/messages",
+		`{"body":"must not leak to issue-only agents"}`)
+	if code != 201 && code != 200 {
+		t.Fatalf("message create: %d %v", code, msg)
+	}
+	select {
+	case f := <-frames:
+		t.Fatalf("issue-only agent received %q after message create", f.Type)
+	case <-time.After(700 * time.Millisecond):
+	}
+}
+
+// A workflow_run webhook must reach an agent waiting on github.ci. This is
+// the autonomous CI loop's wake path: webhook -> bus -> MCP await_event.
+func TestGitHubCIEventWakesAgent(t *testing.T) {
+	pool, base := newIsolationServer(t)
+	ctx := context.Background()
+
+	whsec := "whsec-ci-wake-e2e"
+	sealed, err := secrets.Seal([]byte(whsec), "test-secret-test-secret-test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx,
+		`insert into github_app (app_id, slug, name, client_id,
+			client_secret_enc, private_key_enc, webhook_secret_enc)
+		 values (1, 'ci-app', 'CI', 'cid', $1, $1, $1)
+		 on conflict (id) do update set webhook_secret_enc = excluded.webhook_secret_enc`,
+		sealed); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &e2eClient{t: t, base: base}
+	registerUser(t, c, "ciwake")
+	wsID := makeWorkspace(t, c, "CI Wake WS")
+	projID := makeProject(t, c, wsID, "CIW", "CI Wake")
+	token := grantAllAgent(t, c, wsID, "CI Wake Bot")
+	sid := mcpSession(t, c, token)
+
+	suffix := time.Now().UnixNano() % 1_000_000
+	instID := int64(920_000_000 + suffix)
+	owner := fmt.Sprintf("ci-owner-%d", suffix)
+	if _, err := pool.Exec(ctx,
+		`insert into github_installations (workspace_id, installation_id, account_login, account_type)
+		 values ($1, $2, $3, 'User')`, wsID, instID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx,
+		`insert into repositories (project_id, installation_id, owner, name, default_branch)
+		 values ($1, $2, $3, 'relay', 'main')`, projID, instID, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	type waitRes struct{ env map[string]any }
+	done := make(chan waitRes, 1)
+	go func() {
+		_, env := c.mcp(token, sid, "1", "tools/call", fmt.Sprintf(
+			`{"name":"await_event","arguments":{"project_id":%q,"event_type":"github.ci","timeout_s":15}}`, projID))
+		done <- waitRes{env}
+	}()
+	time.Sleep(400 * time.Millisecond)
+
+	body := fmt.Sprintf(`{"action":"completed","installation":{"id":%d},`+
+		`"repository":{"name":"relay","owner":{"login":%q,"type":"User"}},`+
+		`"workflow_run":{"id":123456,"name":"ci","status":"completed","conclusion":"success",`+
+		`"head_sha":"0123456789abcdef","html_url":"https://github.com/x/y/actions/runs/123456"}}`,
+		instID, owner)
+	mac := hmac.New(sha256.New, []byte(whsec))
+	mac.Write([]byte(body))
+	req, err := http.NewRequest("POST", base+"/api/github/webhook", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-GitHub-Event", "workflow_run")
+	req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("ci-wake-%d", suffix))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 202 {
+		t.Fatalf("webhook = %d", res.StatusCode)
+	}
+
+	select {
+	case got := <-done:
+		out := mcpToolResult(t, got.env)
+		if out["status"] != "event" {
+			t.Fatalf("await_event = %v", out)
+		}
+		ev, _ := out["event"].(map[string]any)
+		data, _ := ev["data"].(map[string]any)
+		if ev["type"] != "github.ci" || data["kind"] != "workflow_run" ||
+			data["conclusion"] != "success" || data["run_id"] != float64(123456) ||
+			data["head_sha"] != "0123456789abcdef" {
+			t.Fatalf("github.ci event = %v", ev)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("agent was not woken by github.ci")
+	}
+}

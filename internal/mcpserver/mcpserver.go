@@ -287,7 +287,7 @@ var readOnlyTools = map[string]bool{
 	"get_issue": true, "list_pins": true, "list_project_files": true,
 	"read_project_file": true, "todo_list": true, "list_mentionables": true,
 	"get_review": true, "list_reviews": true, "await_review": true,
-	"await_message": true, "inbox": true,
+	"await_message": true, "await_event": true, "inbox": true,
 	"get_brief_policy": true, "list_briefs": true, "get_brief": true,
 	"list_ideas": true, "get_idea": true,
 	"github_list_issues": true, "github_get_issue": true, "github_list_prs": true,
@@ -377,6 +377,13 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("project_id", mcp.Description("Resolves the project's main conversation")),
 		mcp.WithNumber("timeout_s", mcp.Description("Max seconds to block, default 55, cap 55")),
 	), s.awaitMessage)
+
+	s.addTool(srv, mcp.NewTool("await_event",
+		mcp.WithDescription("Block until a live project event of event_type arrives — the MCP-native wake primitive. Use 'github.ci' to wake on CI/deploy/release updates, then inspect github_pr_checks or github_ci_runs; channel.created, todo.changed, issue.updated, review.responded and the other bus types work too. Returns {status:'event', event:{type,project_id,data}} or {status:'timeout'} after timeout_s (default 55, cap 55). Only future events are delivered: check current state first, then wait. Requires the scope matching the event type."),
+		mcp.WithString("project_id", mcp.Required()),
+		mcp.WithString("event_type", mcp.Required(), mcp.Description("Exact event type, e.g. github.ci or channel.created")),
+		mcp.WithNumber("timeout_s", mcp.Description("Max seconds to block, default 55, cap 55")),
+	), s.awaitEvent)
 
 	s.addTool(srv, mcp.NewTool("list_projects",
 		mcp.WithDescription("List the projects this agent has been granted access to."),
@@ -1403,6 +1410,54 @@ func (s *Service) awaitMessage(ctx context.Context, req mcp.CallToolRequest) (*m
 			if r, err := latestUnread(); err == nil && r != nil {
 				return respond(r.ID)
 			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return jsonResult(gin.H{"status": "timeout"})
+		}
+	}
+}
+
+// awaitEvent is the MCP-native form of /api/agent/events for clients that
+// cannot hold a second SSE stream open while making synchronous tool calls.
+// Events are ephemeral by design; state reads remain the source of truth.
+func (s *Service) awaitEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	pid, err := uuidArg(req, "project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	eventType, err := req.RequireString("event_type")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	eventType = strings.TrimSpace(eventType)
+	if eventType == "" {
+		return mcp.NewToolResultError("event_type must not be empty"), nil
+	}
+	if err := s.scope(ctx, pid, events.RequiredScope(eventType)); err != nil {
+		return errResult(err)
+	}
+	if s.Bus == nil {
+		return errResult(errors.New("event hub unavailable; poll current state instead"))
+	}
+	timeout := clampInt(req.GetInt("timeout_s", 55), 1, 55)
+	timer := time.NewTimer(time.Duration(timeout) * time.Second)
+	defer timer.Stop()
+	sub, ch := s.Bus.Subscribe()
+	defer s.Bus.Unsubscribe(sub)
+	pidStr := pid.String()
+	for {
+		select {
+		case e, ok := <-ch:
+			if !ok {
+				return errResult(errors.New("event hub closed"))
+			}
+			if e.Type != eventType || e.ProjectID.String() != pidStr {
+				continue
+			}
+			return jsonResult(gin.H{"status": "event", "event": gin.H{
+				"type": e.Type, "project_id": e.ProjectID.String(), "data": e.Data,
+			}})
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timer.C:

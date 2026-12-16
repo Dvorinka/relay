@@ -217,7 +217,7 @@ tells them to read it.
 Tools: `get_guide`, `whoami`, `activity`, `list_projects`, `get_project`,
 `list_conversations`, `get_messages`, `get_message`, `get_attachment`,
 `search_messages`, `list_issues`, `get_issue`, `list_unread`, `inbox`,
-`await_message`, `ops_summary`, `send_message` (+ the `reply` alias),
+`await_message`, `await_event`, `ops_summary`, `send_message` (+ the `reply` alias),
 `typing`, `edit_message`, `delete_message`, `create_channel`, `create_thread`,
 `forward_message`,
 `pin_message`, `list_pins`, `react_to_message`, `set_avatar`,

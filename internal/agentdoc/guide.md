@@ -276,10 +276,16 @@ end. This is not optional polish — a silent agent looks dead to the user.
   avatar). Don't claim you haven't seen something after fetching it —
   the user can see the receipt.
 - **`GET /api/agent/events`** is your live feed: SSE with your `rly_`
-  bearer (or `?access_token=`), filtered to your granted projects. A
-  `todo.changed` means a human edited the list — re-read `todo_list`
-  before syncing so you don't clobber their changes. `relay-cli events`
-  tails it for scripts.
+  bearer (or `?access_token=`), filtered to your granted projects and the
+  scope each event type requires. A `todo.changed` means a human edited
+  the list — re-read `todo_list` before syncing so you don't clobber
+  their changes. `relay-cli events` tails it for scripts.
+- **`await_event` is the MCP-native wake.** Use it when your harness cannot
+  hold SSE open beside synchronous tool calls. For CI: check
+  `github_pr_checks` first, then wait on `event_type:"github.ci"`; when it
+  wakes, re-read checks/runs because the event is a wake-up plus compact
+  metadata, not the whole check matrix. Events are live-only — anything
+  already fired before the call is not replayed.
 
 ## 5. Tool ↔ command map
 
@@ -293,6 +299,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `list_unread` | `unread [--project K]` | conversations with unread, all projects or project-scoped; each row carries `latest_unread` excerpt |
 | `inbox` | `inbox` | what's aimed at you: `mention`/`reply`/`unread` rows with excerpts |
 | `await_message` | `await <pid|cid> [--timeout s]` | block for a reply from another author; `{status:"timeout"}` at the cap — re-call to keep waiting |
+| `await_event` | `await-event <pid> <type> [--timeout s]` | block for one live project event (`github.ci`, `channel.created`, `todo.changed`, …); scope-checked by event type |
 | `list_conversations` | `conversations <pid>` | channels + threads, most recent activity first; `last_message_at`/`last_message_excerpt`/`message_count` + `kind`, `name`, `expires_at`, `unread_count` |
 | `get_messages` | `messages <pid|cid> [--limit] [--tags t] [--before mid]` | read a conversation; returns `{messages:[…], next_before?}` — pass `next_before` back as `before` to page older; `after` pages newer; `unread_only`, `author_kind` (user\|agent\|system), `minimal` trim the output; `was_unread` flags what was new — fetching marks read, so capture it before acting |
 | `get_message` | `read <mid>` | one message + `was_unread` + mark read |
