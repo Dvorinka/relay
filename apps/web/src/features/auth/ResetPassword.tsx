@@ -25,7 +25,7 @@ export default function ResetPassword() {
     const password = String(data.get("password") ?? "");
     const confirm = String(data.get("confirm") ?? "");
     if (password !== confirm) {
-      setError("Passwords do not match");
+      setError("The two passwords are different.");
       return;
     }
     setError(null);
@@ -36,7 +36,7 @@ export default function ResetPassword() {
     } catch (err) {
       setError(
         err instanceof ApiClientError && err.status === 400
-          ? "This reset link is invalid or has expired"
+          ? "This link has expired or was already used. Ask for a new one."
           : err instanceof Error
             ? err.message
             : "Reset failed",
@@ -48,15 +48,14 @@ export default function ResetPassword() {
 
   return (
     <AuthLayout
-      title="Set a new password"
-      subtitle="Choose a strong password for your account"
+      title="Choose a new password"
     >
       <Show
         when={token()}
         fallback={
-          <p class="text-[13px] text-muted">
-            This reset link is missing its token. Request a{" "}
-            <A href="/forgot" class="text-fg underline-offset-2 hover:underline">
+          <p class="rounded-lg bg-sunken px-4 py-3.5 text-md">
+            This link is incomplete. Ask for a{" "}
+            <A href="/forgot" class="link font-semibold">
               new one
             </A>
             .
@@ -66,11 +65,11 @@ export default function ResetPassword() {
         <Show
           when={!done()}
           fallback={
-            <p class="text-[13px] text-muted">
-              Password updated.{" "}
+            <p class="rounded-lg bg-sunken px-4 py-3.5 text-md">
+              Password saved.{" "}
               <A
                 href="/login"
-                class="text-fg underline-offset-2 hover:underline"
+                class="link font-semibold"
               >
                 Sign in
               </A>{" "}
@@ -88,7 +87,7 @@ export default function ResetPassword() {
                 class={authInputClass}
               />
             </AuthField>
-            <AuthField label="Confirm password">
+            <AuthField label="The same password again">
               <input
                 type="password"
                 name="confirm"
@@ -99,7 +98,7 @@ export default function ResetPassword() {
             </AuthField>
             <FormError message={error()} />
             <button type="submit" disabled={pending()} class={authButtonClass}>
-              {pending() ? "Updating..." : "Update password"}
+              {pending() ? "Saving" : "Save password"}
             </button>
           </form>
         </Show>

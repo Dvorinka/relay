@@ -9,17 +9,123 @@ import {
   type ParentProps,
 } from "solid-js";
 import { Portal } from "solid-js/web";
+import { SearchIcon } from "./icons";
 
 export const inputClass =
-  "w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-fg outline-none transition-colors placeholder:text-muted/60 focus:border-accent";
+  "w-full rounded-md border border-border-hi bg-surface px-3 py-2 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-fg";
 
-export const primaryButtonClass =
-  "inline-flex h-8 items-center justify-center rounded-md bg-fg px-3 text-[13px] font-medium text-bg transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-50";
+const button =
+  "inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3.5 text-base font-semibold transition-[background-color,opacity,scale] active:scale-[.98] disabled:pointer-events-none disabled:opacity-45";
+
+/** The main action of a screen: ink. */
+export const primaryButtonClass = `${button} bg-fg text-bg hover:opacity-85`;
+/** Everything next to it. */
+export const secondaryButtonClass = `${button} border border-border-hi bg-surface hover:bg-surface-2`;
+/** Cyan: this press hands the work back. Only for answers and approvals. */
+export const turnButtonClass = `${button} bg-turn text-turn-on hover:opacity-85`;
+
+/** Page title row. Every top-level page starts with one. */
+export function PageHead(props: ParentProps<{ title: JSX.Element; note?: JSX.Element }>) {
+  return (
+    <header class="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+      <div class="min-w-0">
+        <h1 class="text-2xl font-semibold leading-tight tracking-[-0.025em] max-sm:text-[27px]">
+          {props.title}
+        </h1>
+        <Show when={props.note}>
+          <p class="mt-1.5 max-w-[68ch] text-md text-muted">{props.note}</p>
+        </Show>
+      </div>
+      <Show when={props.children}>
+        <div class="flex flex-wrap items-center gap-2">{props.children}</div>
+      </Show>
+    </header>
+  );
+}
+
+/** The column every page sits in, clear of the gap on the right edge. */
+export const pageClass = "mx-auto w-full max-w-[1120px] px-4 pb-16 pt-7 sm:px-11 sm:pt-10";
+/** A list of rows. */
+export const listClass =
+  "divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-sm";
+
+export function SearchField(props: {
+  value: string;
+  onInput: (v: string) => void;
+  label: string;
+  class?: string;
+}) {
+  return (
+    <div class={`relative ${props.class ?? "w-full sm:w-64"}`}>
+      <SearchIcon class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
+      <input
+        type="search"
+        value={props.value}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+        placeholder={props.label}
+        aria-label={props.label}
+        class={`${inputClass} !pl-9`}
+      />
+    </div>
+  );
+}
+
+/** Nothing here yet: say what will be, and offer the way there. */
+export function Empty(props: ParentProps<{ title: string; note?: JSX.Element }>) {
+  return (
+    <div class="grid justify-items-center gap-2 px-6 py-16 text-center">
+      <h2 class="text-lg font-semibold">{props.title}</h2>
+      <Show when={props.note}>
+        <p class="max-w-[52ch] text-md text-muted">{props.note}</p>
+      </Show>
+      <Show when={props.children}>
+        <div class="mt-3 flex flex-wrap justify-center gap-2">{props.children}</div>
+      </Show>
+    </div>
+  );
+}
+
+/** One choice out of a few, all visible. */
+export function Segmented<T extends string>(props: {
+  value: T;
+  onChange: (v: T) => void;
+  options: readonly { value: T; label: string; count?: number }[];
+  label: string;
+  class?: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={props.label}
+      class={`inline-flex max-w-full gap-0.5 overflow-x-auto rounded-lg bg-surface-2 p-[3px] [scrollbar-width:none] ${props.class ?? ""}`}
+    >
+      <For each={props.options}>
+        {(o) => (
+          <button
+            type="button"
+            aria-pressed={props.value === o.value}
+            onClick={() => props.onChange(o.value)}
+            class={`h-8 shrink-0 whitespace-nowrap rounded-[11px] px-3 text-base font-medium transition-colors ${
+              props.value === o.value
+                ? "bg-surface text-fg shadow-sm dark:bg-border-hi"
+                : "text-muted hover:text-fg"
+            }`}
+          >
+            {o.label}
+            <Show when={o.count}>
+              <span class="ml-1.5 text-sm tabular-nums text-faint">{o.count}</span>
+            </Show>
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
 
 export function Field(props: ParentProps<{ label: string }>) {
   return (
     <label class="block">
-      <span class="mb-1.5 block text-[13px] font-medium">{props.label}</span>
+      <span class="mb-1.5 block text-base font-medium">{props.label}</span>
       {props.children}
     </label>
   );
@@ -28,18 +134,20 @@ export function Field(props: ParentProps<{ label: string }>) {
 export function FormError(props: { message: string | null }) {
   return (
     <Show when={props.message}>
-      {(msg) => <p class="text-[13px] text-red-600 dark:text-red-400">{msg()}</p>}
+      {(msg) => <p class="text-base text-bad">{msg()}</p>}
     </Show>
   );
 }
 
-// Curated swatch set - matches the accent + author palettes the rest of the
-// app uses, so picked colors always read as on-theme.
+// Curated swatches for projects, lanes and names. The brand cyan is left out:
+// in this app it means "waiting on you".
 const COLOR_SWATCHES = [
-  "#06b6d4", "#0ea5e9", "#3b82f6", "#6366f1", "#8b5cf6", "#a855f7",
+  "#2563eb", "#0284c7", "#3b82f6", "#6366f1", "#8b5cf6", "#a855f7",
   "#d946ef", "#db2777", "#f43f5e", "#ef4444", "#f97316", "#ca8a04",
-  "#eab308", "#84cc16", "#16a34a", "#0d9488", "#14b8a6", "#64748b",
+  "#eab308", "#84cc16", "#16a34a", "#0d9488", "#a16207", "#64748b",
 ] as const;
+
+export const DEFAULT_COLOR = "#2563eb";
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -52,10 +160,10 @@ export function ColorField(props: {
   disabled?: boolean;
 }) {
   const [open, setOpen] = createSignal(false);
-  const [hex, setHex] = createSignal(props.value || "#06b6d4");
+  const [hex, setHex] = createSignal(props.value || DEFAULT_COLOR);
   let rootEl: HTMLDivElement | undefined;
 
-  createEffect(() => setHex(props.value || "#06b6d4"));
+  createEffect(() => setHex(props.value || DEFAULT_COLOR));
   createEffect(() => {
     if (!open()) return;
     const onDown = (e: PointerEvent) => {
@@ -96,7 +204,7 @@ export function ColorField(props: {
       >
         <span
           class="block h-full w-full rounded-[5px]"
-          style={{ "background-color": props.value || "#06b6d4" }}
+          style={{ "background-color": props.value || DEFAULT_COLOR }}
         />
       </button>
       <Show when={open()}>
@@ -136,7 +244,7 @@ export function ColorField(props: {
               type="button"
               onClick={commitHex}
               disabled={!HEX_RE.test(hex().trim())}
-              class="inline-flex h-8 shrink-0 items-center rounded-md border border-border px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
+              class="inline-flex h-8 shrink-0 items-center rounded-md border border-border px-2 text-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
             >
               Set
             </button>
@@ -165,14 +273,14 @@ export function ConfirmDialog(props: {
       onOpenChange={(d) => props.onOpenChange(d.open)}
     >
       <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-50 bg-black/50" />
-        <Dialog.Positioner class="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <Dialog.Backdrop class="fixed inset-0 z-[75] bg-black/50" />
+        <Dialog.Positioner class="fixed inset-0 z-[75] flex items-center justify-center p-4">
           <Dialog.Content class="w-full max-w-sm rounded-xl border border-border bg-surface p-5 shadow-xl">
-            <Dialog.Title class="text-[15px] font-semibold">
+            <Dialog.Title class="font-display text-lg font-semibold">
               {props.title}
             </Dialog.Title>
             <Show when={props.body !== undefined}>
-              <Dialog.Description class="mt-1.5 text-[13px] text-muted">
+              <Dialog.Description class="mt-1.5 text-base text-muted">
                 {props.body}
               </Dialog.Description>
             </Show>
@@ -180,7 +288,7 @@ export function ConfirmDialog(props: {
               <button
                 type="button"
                 onClick={() => props.onOpenChange(false)}
-                class="rounded-md px-3 py-1.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+                class={secondaryButtonClass}
               >
                 Cancel
               </button>
@@ -191,7 +299,7 @@ export function ConfirmDialog(props: {
                 class={`${primaryButtonClass} ${
                   props.danger === false
                     ? ""
-                    : "!bg-red-600 !text-white hover:!opacity-90 dark:!bg-red-600"
+                    : "!bg-bad !text-bg"
                 }`}
               >
                 {props.confirmLabel ?? "Confirm"}
@@ -250,11 +358,11 @@ export function Tip(props: {
               }}
               class="pointer-events-none fixed z-[70] w-max max-w-60 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-left shadow-lg"
             >
-              <span class="block whitespace-nowrap text-[11.5px] font-medium text-fg">
+              <span class="block whitespace-nowrap text-sm font-medium text-fg">
                 {props.text}
               </span>
               <Show when={props.hint}>
-                <span class="mt-0.5 block whitespace-normal text-[11px] leading-snug text-muted">
+                <span class="mt-0.5 block whitespace-normal text-xs leading-snug text-muted">
                   {props.hint}
                 </span>
               </Show>
@@ -269,7 +377,7 @@ export function Tip(props: {
 export function Spinner(props: { class?: string }) {
   return (
     <div
-      class={`animate-spin rounded-full border-2 border-border border-t-accent ${props.class ?? "h-5 w-5"}`}
+      class={`animate-spin rounded-full border-2 border-border-hi border-t-fg ${props.class ?? "h-5 w-5"}`}
       role="status"
       aria-label="Loading"
     />
@@ -344,7 +452,7 @@ export function ImageURLField(props: {
         </button>
       </div>
       <Show when={err()}>
-        {(msg) => <p class="mt-1 text-[11.5px] text-red-600 dark:text-red-400">{msg()}</p>}
+        {(msg) => <p class="mt-1 text-sm text-bad">{msg()}</p>}
       </Show>
     </div>
   );

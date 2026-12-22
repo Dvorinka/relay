@@ -3,13 +3,22 @@ import type { BriefPolicy, Project, StatusDef } from "@relay/api-client";
 import { api } from "../../lib/api";
 import { ApiClientError } from "@relay/api-client";
 import { statusDefs } from "./meta";
-import { CheckIcon, PlusIcon, XIcon } from "../../components/icons";
-import { ColorField, inputClass, primaryButtonClass } from "../../components/ui";
-import { Select } from "../../components/Select";
+import { PlusIcon, XIcon } from "../../components/icons";
+import { SettingsSection } from "../../components/settings";
+import {
+  ColorField,
+  Field,
+  FormError,
+  inputClass,
+  listClass,
+  primaryButtonClass,
+  secondaryButtonClass,
+  Segmented,
+} from "../../components/ui";
 
 // Project-level customization: issue lanes (custom statuses), the linked
 // local folder and the visual-brief policy. Rendered inside the project's
-// settings sheet (header gear); the board no longer carries its own copy.
+// Settings tab.
 export function ProjectConfigSections(props: {
   project: Project;
   onSaved: () => void;
@@ -37,7 +46,7 @@ export function ProjectConfigSections(props: {
       {
         id: `lane_${cur.length + 1}`,
         label: "New lane",
-        color: "#06b6d4",
+        color: "#2563eb",
       },
     ]);
 
@@ -65,141 +74,120 @@ export function ProjectConfigSections(props: {
       setTimeout(() => setSaved(false), 1500);
     } catch (e) {
       setError(
-        e instanceof ApiClientError ? e.message : "Could not save settings",
+        e instanceof ApiClientError ? e.message : "That did not save. Try again.",
       );
     } finally {
       setSaving(false);
     }
   };
 
-  return (
-    <div class="mb-6">
-      <h3 class="mb-2 text-[13px] font-semibold">Issue lanes</h3>
-      <ul class="flex flex-col gap-1.5">
-        <For each={defs()}>
-          {(d, i) => (
-            <li class="flex items-center gap-2">
-              <ColorField
-                value={d.color}
-                label={`Color for ${d.label}`}
-                onPick={(hex) => patch(i(), { color: hex })}
-              />
-              <input
-                value={d.label}
-                aria-label="Lane label"
-                onInput={(e) => {
-                  const label = e.currentTarget.value;
-                  patch(i(), {
-                    label,
-                    // id follows the label until it diverges; keeps new
-                    // lanes sane without an extra field
-                    id: d.id.startsWith("lane_")
-                      ? label
-                          .toLowerCase()
-                          .replace(/[^a-z0-9]+/g, "_")
-                          .replace(/^_+|_+$/g, "") || d.id
-                      : d.id,
-                  });
-                }}
-                class={`${inputClass} flex-1 !h-7`}
-              />
-              <label
-                class="flex shrink-0 items-center gap-1 text-[11px] text-muted"
-              >
-                <input
-                  type="checkbox"
-                  checked={d.closed === true}
-                  onChange={(e) =>
-                    patch(i(), { closed: e.currentTarget.checked })
-                  }
-                  class="h-3.5 w-3.5 accent-[#06b6d4]"
-                />
-                closed
-              </label>
-              <button
-                type="button"
-                aria-label={`Remove ${d.label}`}
-                onClick={() => remove(i())}
-                disabled={defs().length <= 1}
-                class="rounded p-1 text-muted/60 transition-colors hover:text-red-500 disabled:opacity-30"
-              >
-                <XIcon class="h-3.5 w-3.5" />
-              </button>
-            </li>
-          )}
-        </For>
-      </ul>
-      <button
-        type="button"
-        onClick={add}
-        disabled={defs().length >= 24}
-        class="mt-2 inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg"
-      >
-        <PlusIcon class="h-3 w-3" /> Add lane
+  // One button per section, and each saves the lot: they are one record.
+  const saveRow = () => (
+    <div class="flex items-center gap-3">
+      <button type="button" onClick={() => void save()} disabled={saving()} class={primaryButtonClass}>
+        {saving() ? "Saving" : "Save"}
       </button>
-      <p class="mt-2 text-[11px] text-muted/70">
-        Reordering isn't supported yet; lanes appear in this order on the
-        board. Deleting a lane leaves its issues invisible until they're
-        moved via the issue page.
-      </p>
-
-      <h3 class="mb-2 mt-6 text-[13px] font-semibold">Linked folder</h3>
-      <input
-        value={folder()}
-        onInput={(e) => setFolder(e.currentTarget.value)}
-        placeholder="/path/to/repo on the server host"
-        aria-label="Local folder path"
-        class={inputClass}
-      />
-      <p class="mt-1.5 text-[11px] text-muted/70">
-        Lets chat mention local files with{" "}
-        <code class="rounded bg-surface-2 px-1 font-mono text-[10.5px]">
-          @file:
-        </code>{" "}
-        and gives agents the{" "}
-        <code class="rounded bg-surface-2 px-1 font-mono text-[10.5px]">
-          file:read
-        </code>{" "}
-        tools. Path must exist on the machine running the Relay server.
-      </p>
-
-      <h3 class="mb-2 mt-6 text-[13px] font-semibold">Visual briefs</h3>
-      <Select
-        value={policy()}
-        onChange={(v) => setPolicy(v as BriefPolicy)}
-        ariaLabel="Brief policy"
-        options={[
-          { value: "on_request", label: "On request — agents explain when asked" },
-          { value: "pre_merge", label: "Pre-merge — expected before approvals" },
-          { value: "never", label: "Never — briefs disabled" },
-        ]}
-      />
-      <p class="mt-1.5 text-[11px] text-muted/70">
-        Controls when agents should post Excalidraw-style diagrams
-        explaining their work. Agents read this through the{" "}
-        <code class="rounded bg-surface-2 px-1 font-mono text-[10.5px]">
-          get_brief_policy
-        </code>{" "}
-        tool.
-      </p>
-
-      <div class="mt-4 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void save()}
-          disabled={saving()}
-          class={`${primaryButtonClass} inline-flex items-center gap-1.5`}
-        >
-          <CheckIcon class="h-3.5 w-3.5" />
-          {saving() ? "Saving…" : "Save"}
-        </button>
-        <Show when={saved()}>
-          <span class="text-[12px] text-accent-ink">Saved</span>
-        </Show>
-      </div>
-      <Show when={error()}>
-        <p class="mt-2 text-[12px] text-red-500">{error()}</p>
+      <Show when={saved()}>
+        <span class="text-base text-good" role="status">Saved</span>
       </Show>
+      <FormError message={error()} />
     </div>
+  );
+
+  return (
+    <>
+      <SettingsSection
+        title="Board lanes"
+        note="The steps an issue goes through, in board order. Move the issues out of a lane before you remove it."
+      >
+        <ul class={listClass.replace("overflow-hidden ", "")}>
+          <For each={defs()}>
+            {(d, i) => (
+              <li class="flex items-center gap-3 px-3 py-2.5">
+                <ColorField
+                  value={d.color}
+                  label={`Colour of ${d.label}`}
+                  onPick={(hex) => patch(i(), { color: hex })}
+                />
+                <input
+                  value={d.label}
+                  aria-label="Lane name"
+                  onInput={(e) => {
+                    const label = e.currentTarget.value;
+                    patch(i(), {
+                      label,
+                      // id follows the label until it diverges; keeps new
+                      // lanes sane without an extra field
+                      id: d.id.startsWith("lane_")
+                        ? label
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, "_")
+                            .replace(/^_+|_+$/g, "") || d.id
+                        : d.id,
+                    });
+                  }}
+                  class={`${inputClass} min-w-0 flex-1`}
+                />
+                <label class="flex shrink-0 items-center gap-2 text-base text-muted">
+                  <input
+                    type="checkbox"
+                    checked={d.closed === true}
+                    onChange={(e) => patch(i(), { closed: e.currentTarget.checked })}
+                    class="h-4 w-4 accent-fg"
+                  />
+                  Finished
+                </label>
+                <button
+                  type="button"
+                  aria-label={`Remove ${d.label}`}
+                  title="Remove lane"
+                  onClick={() => remove(i())}
+                  disabled={defs().length <= 1}
+                  class="grid h-9 w-9 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-hover hover:text-bad disabled:opacity-30"
+                >
+                  <XIcon class="h-4 w-4" />
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={add} disabled={defs().length >= 24} class={secondaryButtonClass}>
+            <PlusIcon class="h-4 w-4" />
+            Add a lane
+          </button>
+          {saveRow()}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title="Agents" note="What agents may read here, and when they should draw.">
+        <Field label="Folder with the code">
+          <input
+            value={folder()}
+            onInput={(e) => setFolder(e.currentTarget.value)}
+            placeholder="/srv/code/carrier"
+            class={inputClass}
+          />
+          <span class="mt-1.5 block text-base text-muted">
+            A path on the machine that runs the Relay server. Agents can then read its files, and you can mention one
+            in chat with @file:
+          </span>
+        </Field>
+        <div>
+          <p class="mb-1.5 text-base font-medium">Diagrams of their work</p>
+          <Segmented
+            label="Diagrams of their work"
+            value={policy()}
+            onChange={setPolicy}
+            options={[
+              { value: "on_request", label: "When asked" },
+              { value: "pre_merge", label: "Before every approval" },
+              { value: "never", label: "Never" },
+            ]}
+          />
+        </div>
+        {saveRow()}
+      </SettingsSection>
+    </>
   );
 }

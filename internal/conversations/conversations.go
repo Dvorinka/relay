@@ -316,11 +316,17 @@ func (s *Service) handlePostMessage(c *gin.Context) {
 	if t := strings.TrimSpace(req.ClientMsgID); t != "" && len(t) <= 80 {
 		clientMsgID = pgtype.Text{String: t, Valid: true}
 	}
-	out, _, err := s.createMessage(c.Request.Context(), conv, user.ID,
+	out, answered, _, err := s.createMessage(c.Request.Context(), conv, user.ID,
 		req.Body, parent, ids, tags, req.Silent, clientMsgID)
 	if err != nil {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
+	}
+	// Questions this message answered lost their needs-input tag — repaint them.
+	for _, qid := range answered {
+		if q, ok := s.messagePayload(c, qid); ok {
+			s.publishMessageUpdated(c, conv.ID, q)
+		}
 	}
 	// 201 covers both the fresh insert and a deduped outbox replay —
 	// idempotent create semantics keep the response identical.
@@ -331,11 +337,12 @@ func (s *Service) handlePostMessage(c *gin.Context) {
 // attachments, read receipt, SSE frame, thread counters, push. The HTTP
 // handler and the scheduled-send sweep both run through it.
 // deduped=true means client_msg_id matched a stored message — the caller
-// returns it without re-emitting events or push.
+// returns it without re-emitting events or push. answered lists the agent
+// questions this message settled.
 func (s *Service) createMessage(ctx context.Context, conv db.Conversation,
 	authorID pgtype.UUID, body string, parent pgtype.UUID,
 	attachmentIDs []pgtype.UUID, tags []string, silent bool,
-	clientMsgID pgtype.Text) (out gin.H, deduped bool, err error) {
+	clientMsgID pgtype.Text) (out gin.H, answered []pgtype.UUID, deduped bool, err error) {
 	refs := s.resolveMentions(ctx, conv.ProjectID, mentions.Extract(body))
 	mj, _ := json.Marshal(refs)
 	id, err := s.q.CreateMessage(ctx, db.CreateMessageParams{
@@ -351,15 +358,15 @@ func (s *Service) createMessage(ctx context.Context, conv db.Conversation,
 					ConversationID: conv.ID, ClientMsgID: clientMsgID,
 				})
 			if ferr != nil {
-				return nil, false, ferr
+				return nil, nil, false, ferr
 			}
 			m, ferr := s.q.GetMessageByID(ctx, storedID)
 			if ferr != nil {
-				return nil, false, ferr
+				return nil, nil, false, ferr
 			}
-			return s.messageView(ctx, m), true, nil
+			return s.messageView(ctx, m), nil, true, nil
 		}
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	for i, aid := range attachmentIDs {
 		if err := s.q.LinkMessageAttachment(ctx, db.LinkMessageAttachmentParams{
@@ -370,7 +377,7 @@ func (s *Service) createMessage(ctx context.Context, conv db.Conversation,
 	}
 	m, err := s.q.GetMessageByID(ctx, id)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	// send == read
 	_ = s.q.MarkMessageRead(ctx, db.MarkMessageReadParams{MessageID: m.ID, UserID: authorID})
@@ -380,7 +387,25 @@ func (s *Service) createMessage(ctx context.Context, conv db.Conversation,
 		s.Bus.Publish(events.Event{Type: "message.created", ProjectID: pid,
 			Data: map[string]any{"conversation_id": m.ConversationID.String(), "message": out}})
 	}
-	PublishAgentWakes(ctx, s.q, s.Bus, conv, m.ID, refs, pgtype.UUID{}, silent)
+	// Answering an agent's request_input clears it from "Your turn" and wakes
+	// the agent that asked, whether or not the answer mentions it.
+	wakes := refs
+	qs, qerr := s.q.AnswerOpenQuestions(ctx, db.AnswerOpenQuestionsParams{
+		ConversationID: conv.ID, UserID: authorID, ParentID: parent,
+	})
+	if qerr != nil {
+		s.log.Error("answer open questions failed", zap.Error(qerr))
+	}
+	for _, q := range qs {
+		answered = append(answered, q.ID)
+		if err := s.q.MarkQuestionSeen(ctx, q.ID); err != nil {
+			s.log.Error("mark answered question seen failed", zap.Error(err))
+		}
+		if q.AuthorAgentID.Valid {
+			wakes = append(wakes, mentions.Ref{Kind: "agent", ID: q.AuthorAgentID.String(), Found: true})
+		}
+	}
+	PublishAgentWakes(ctx, s.q, s.Bus, conv, m.ID, wakes, pgtype.UUID{}, silent)
 	if conv.Kind == "thread" {
 		// reply count on the parent message's chip moves live
 		s.publishThreadEvent(ctx, conv.ID, "thread.updated")
@@ -390,7 +415,7 @@ func (s *Service) createMessage(ctx context.Context, conv db.Conversation,
 			"/app/p/"+conv.ProjectID.String(), m.AuthorName,
 			mentions.UserIDs(refs))
 	}
-	return out, false, nil
+	return out, answered, false, nil
 }
 
 // messageView renders the stored row into the wire shape — extracted from

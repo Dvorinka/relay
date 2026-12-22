@@ -1,66 +1,196 @@
 @import "tailwindcss";
 
-@theme inline {
-  --font-sans:
-    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  --font-mono:
-    ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+/* Self-hosted: the desktop shell and the offline phone bundle have no CDN. */
+@font-face { font-family: "Funnel Display"; src: url("./fonts/funnel-display-latin-wght-normal.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+@font-face { font-family: "Funnel Display"; src: url("./fonts/funnel-display-latin-ext-wght-normal.woff2") format("woff2"); font-weight: 300 800; font-display: swap; unicode-range: U+0100-02BA, U+1E00-1E9F, U+20A0-20C0; }
+@font-face { font-family: "Funnel Sans"; src: url("./fonts/funnel-sans-latin-wght-normal.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+@font-face { font-family: "Funnel Sans"; src: url("./fonts/funnel-sans-latin-ext-wght-normal.woff2") format("woff2"); font-weight: 300 800; font-display: swap; unicode-range: U+0100-02BA, U+1E00-1E9F, U+20A0-20C0; }
+@font-face { font-family: "Geist Mono"; src: url("./fonts/geist-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 
+@theme inline {
+  --font-sans: "Funnel Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Funnel Display", "Funnel Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* The whole scale. Nothing smaller than xs except initials in tiny
+     avatars and counts on icons. Line height is inherited on purpose. */
+  --text-*: initial;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 24px;
+  --text-2xl: 32px;
+  --text-3xl: 42px;
+
+  --radius: 7px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 22px;
+  --radius-3xl: 26px;
+
+  --shadow-sm: var(--rest);
+  --shadow-md: var(--lift);
+  --shadow-lg: var(--lift);
+  --shadow-xl: var(--lift);
+  --shadow-2xl: var(--lift);
+
+  --color-frame: var(--frame);
+  --color-frame-fg: var(--frame-fg);
+  --color-frame-muted: var(--frame-muted);
+  --color-frame-hi: var(--frame-hi);
   --color-bg: var(--bg);
-  --color-rail: var(--rail);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-sunken: var(--sunken);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
   --color-faint: var(--faint);
   --color-border: var(--border);
   --color-border-hi: var(--border-hi);
-  --color-accent: var(--accent);
-  --color-accent-ink: var(--accent-ink);
-  --color-accent-soft: var(--accent-soft);
   --color-hover: var(--hover);
-  --color-danger: var(--danger);
+  /* Cyan. Means "this is waiting on you" and nothing else. */
+  --color-turn: var(--accent);
+  --color-turn-on: var(--accent-on);
+  --color-turn-ink: var(--accent-ink);
+  --color-turn-soft: var(--accent-soft);
+  /* Status. Always next to a word or a glyph, never alone. */
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-warn: var(--warn);
+  --color-merged: var(--merged);
+  --color-info: var(--info);
+  --color-danger: var(--bad);
 }
 
-/* Warm light - design/design.html reference */
 :root {
+  --frame: #101318;
+  --frame-fg: #f4f5f6;
+  --frame-muted: #a3a9b3;
+  --frame-hi: #242932;
   --bg: #fafaf8;
-  --rail: #f4f2ee;
   --surface: #ffffff;
-  --surface-2: #f4f2ee;
-  --fg: #1a1c20;
-  --muted: #5c6470;
-  --faint: #9aa0aa;
-  --border: #e6e3dc;
-  --border-hi: #d5d2ca;
+  --surface-2: #f0f1ef;
+  --sunken: #f1f2f0;
+  --fg: #101318;
+  --muted: #535b67;
+  --faint: #626a76;
+  --border: #e2e4e2;
+  --border-hi: #c9cdcb;
+  --hover: rgb(16 19 24 / 0.055);
   --accent: #06b6d4;
-  --accent-ink: #0891b2;
-  --accent-soft: rgb(6 182 212 / 0.1);
-  --danger: #dc2626;
-  --hover: rgb(16 19 24 / 0.05);
-  --code-bg: #f4f2ee;
+  --accent-on: #101318;
+  --accent-ink: #0a6f82;
+  --accent-soft: #dff5f9;
+  --good: #0f7a50;
+  --bad: #c22f2f;
+  --warn: #96600a;
+  --merged: #6d4bd0;
+  --info: #3a5fc8;
+  --code-bg: #f0f1ef;
+  --rest: 0 1px 2px rgb(16 19 24 / 0.08);
+  --lift: 0 1px 2px rgb(16 19 24 / 0.06), 0 14px 32px -14px rgb(16 19 24 / 0.22);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   color-scheme: light;
 }
 
 /* Neutral near-black - not blue-tinted */
 .dark {
-  --bg: #0a0a0b;
-  --rail: #0e0e10;
-  --surface: #131416;
-  --surface-2: #1a1b1f;
-  --fg: #e9e9eb;
-  --muted: #9c9fa7;
-  --faint: #61646d;
-  --border: #232427;
-  --border-hi: #33363d;
-  --accent: #06b6d4;
-  --accent-ink: #22d3ee;
-  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
-  --danger: #f87171;
-  --hover: rgb(255 255 255 / 0.05);
-  --code-bg: #060607;
+  --frame: #2b2c31;
+  --frame-fg: #f1f1f3;
+  --frame-muted: #b3b5bc;
+  --frame-hi: #3d3f46;
+  --bg: #0f0f11;
+  --surface: #1d1d21;
+  --surface-2: #28292e;
+  --sunken: #161618;
+  --fg: #ededf0;
+  --muted: #a9abb3;
+  --faint: #8d9099;
+  --border: #2b2c31;
+  --border-hi: #45474e;
+  --hover: rgb(255 255 255 / 0.06);
+  --accent-ink: #4fd3e8;
+  --accent-soft: #0c323a;
+  --good: #4cc38a;
+  --bad: #ff8583;
+  --warn: #f0b354;
+  --merged: #b39dff;
+  --info: #93b1ff;
+  --code-bg: #242529;
+  --rest: 0 1px 0 rgb(255 255 255 / 0.04) inset;
+  --lift: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 18px 40px -14px rgb(0 0 0 / 0.8);
   color-scheme: dark;
+}
+
+/* Chrome that sits on the frame is ink in both themes, so everything
+   inside it reads the frame's values under the usual names. */
+.on-frame {
+  --bg: var(--frame);
+  --surface: var(--frame-hi);
+  --surface-2: var(--frame-hi);
+  --fg: var(--frame-fg);
+  --muted: var(--frame-muted);
+  --faint: var(--frame-muted);
+  --border: var(--frame-hi);
+  --border-hi: color-mix(in srgb, var(--frame-fg) 28%, var(--frame));
+  --hover: rgb(255 255 255 / 0.08);
+  --accent-ink: #4fd3e8;
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, var(--frame));
+  --good: #4cc38a;
+  --bad: #ff8583;
+  --warn: #f0b354;
+  color: var(--fg);
+  color-scheme: dark;
+}
+
+@utility link {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--border-hi);
+  text-underline-offset: 0.25em;
+  &:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+@layer base {
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+  button:not(:disabled),
+  [role="button"],
+  summary,
+  select {
+    cursor: pointer;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--fg) 20%, transparent);
+  }
+}
+
+/* Unlayered so a stray outline-none cannot switch keyboard focus off.
+   Text fields show focus on their own border. */
+:is(a, button, summary, [role="button"], [role="tab"], [role="switch"], input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -74,7 +204,7 @@ body,
    one reads as "two scrollbars" on some engines. */
 body {
   overflow: hidden;
-  background-color: var(--bg);
+  background-color: var(--frame);
   color: var(--fg);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
@@ -82,7 +212,7 @@ body {
 
 /* Rendered markdown (see src/lib/markdown.tsx) */
 .md {
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.55;
   overflow-wrap: break-word;
 }
@@ -106,78 +236,68 @@ body {
   line-height: 1.3;
 }
 .md h1 {
-  font-size: 17px;
+  font-size: 20px;
 }
 .md h2 {
-  font-size: 15.5px;
+  font-size: 17px;
 }
 .md h3,
 .md h4,
 .md h5,
 .md h6 {
-  font-size: 14px;
+  font-size: 15px;
 }
 .md a {
-  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--border-hi);
+  text-underline-offset: 0.25em;
 }
 .md a:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-color: currentColor;
 }
 /* mention chips: @user:, @agent:, KEY-1, owner/repo#1, @file:, @gh: */
 .md .md-ref {
   display: inline;
   font-family: inherit;
   font-size: inherit;
-  color: var(--accent-ink);
-  background: var(--accent-soft);
+  color: var(--fg);
+  background: var(--surface-2);
   border: none;
-  border-radius: 4px;
-  padding: 0 0.25em;
+  border-radius: 6px;
+  padding: 0.05em 0.35em;
   cursor: pointer;
 }
 .md a.md-ref {
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: var(--faint);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
 }
 .md .md-ref:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  background: var(--border);
 }
 .md .md-mention {
   font-weight: 600;
-  padding: 0 0.3em;
-  border-radius: 5px;
-  transition: background 0.12s ease;
-}
-.md .md-mention:hover {
-  background: var(--accent);
-  color: var(--accent-on, #fff);
-  text-decoration: none;
-}
-.md .md-mention-agent {
-  color: var(--agent-ink, var(--accent-ink));
-  background: var(--agent-soft, var(--accent-soft));
-}
-.md .md-mention-agent::before {
-  content: "◆ ";
-  font-size: 0.8em;
-}
-.md .md-mention-agent:hover {
-  background: var(--agent, var(--accent));
-  color: var(--accent-on, #fff);
 }
 .md .md-mention-miss {
   color: var(--muted);
-  background: var(--surface-2);
   cursor: default;
   font-weight: 500;
 }
 .md .md-person {
   font-weight: 500;
 }
+/* agents wear the open frame from the mark */
+.md .md-mention-agent::before,
 .md .md-person[data-kind="agent"]::before {
-  content: "◆ ";
-  font-size: 0.8em;
+  content: "";
+  display: inline-block;
+  width: 0.72em;
+  height: 0.72em;
+  margin-right: 0.3em;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='32 32 192 192'%3E%3Cpath fill='none' stroke='%23000' stroke-width='28' stroke-linecap='round' d='M196 96V82a30 30 0 0 0-30-30H82a30 30 0 0 0-30 30v84a30 30 0 0 0 30 30h84a30 30 0 0 0 30-30v-6'/%3E%3C/svg%3E")
+    center / contain no-repeat;
 }
 /* thread rail width follows the drag handle's --thread-w var on sm+ */
 @media (min-width: 640px) {
@@ -222,14 +342,14 @@ body {
   background: none;
   border-radius: 0;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
 }
 .md-pre {
   margin: 0.55em 0;
   background: var(--code-bg);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 14px;
   overflow: hidden;
 }
 
@@ -239,11 +359,8 @@ body {
   justify-content: space-between;
   padding: 3px 10px;
   border-bottom: 1px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--faint);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .md-pre-copy {
   font: inherit;
@@ -252,7 +369,6 @@ body {
   border: 0;
   padding: 0;
   cursor: pointer;
-  text-transform: none;
 }
 .md-pre-copy:hover {
   color: var(--fg);
@@ -289,7 +405,8 @@ body {
 }
 *::-webkit-scrollbar-thumb {
   background: var(--border-hi);
-  border: 3px solid var(--bg);
+  border: 3px solid transparent;
+  background-clip: padding-box;
   border-radius: 6px;
 }
 *::-webkit-scrollbar-thumb:hover {
@@ -325,26 +442,22 @@ html {
   }
   /* Message bodies and rendered markdown are the main reading surface. */
   .md {
-    font-size: 15px;
+    font-size: 16px;
   }
 }
 
-/* Phones in light mode were a sheet of near-white. Keep the type dark and
-   pull the canvas and rail down so chat, nav and composer separate.
-   Desktop light mode is unchanged. */
-@media (max-width: 767.98px) {
-  :root:not(.dark) {
-    --bg: #d5d0c6;
-    --rail: #c8c2b6;
-    --surface: #f3f0e8;
-    --surface-2: #e6e1d6;
-    --fg: #14161a;
-    --muted: #3c4350;
-    --faint: #5e6672;
-    --border: #b5aea2;
-    --border-hi: #9e978b;
-    --hover: rgb(16 19 24 / 0.08);
-    --code-bg: #e4dfd4;
+/* Compact spacing mode - tighter rhythm on desktop while keeping text >= 12px
+   and preserving touch targets on narrow viewports. */
+@media (min-width: 768px) {
+  :root[data-density="compact"] main ul > li > :is(a, button) {
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+    min-height: 2.5rem;
+  }
+  :root[data-density="compact"] .board-card {
+    padding: 0.625rem 0.75rem;
+  }
+  :root[data-density="compact"] .md p {
+    margin: 0.45em 0;
   }
 }
-

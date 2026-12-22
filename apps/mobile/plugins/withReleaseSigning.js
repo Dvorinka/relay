@@ -6,7 +6,7 @@
 // `expo prebuild && ./gradlew assembleRelease` still yields an installable
 // APK for development. RELAY_VERSION_CODE overrides versionCode (CI passes
 // GITHUB_RUN_NUMBER so every release bumps monotonically).
-const { withAppBuildGradle } = require("expo/config-plugins");
+const { withAppBuildGradle, withSettingsGradle } = require("expo/config-plugins");
 
 const RELEASE_BLOCK = `
         release {
@@ -19,7 +19,26 @@ const RELEASE_BLOCK = `
             }
         }`;
 
+const SPOTLESS_RESOLUTION = `
+  resolutionStrategy {
+    eachPlugin {
+      if (requested.id.id == "com.diffplug.spotless") {
+        useModule("com.diffplug.spotless:spotless-plugin-gradle:8.1.0")
+      }
+    }
+  }`;
+
 module.exports = function withReleaseSigning(config) {
+  config = withSettingsGradle(config, (c) => {
+    const s = c.modResults.contents;
+    if (!s.includes("com.diffplug.spotless")) {
+      c.modResults.contents = s.replace(
+        /(pluginManagement \{[\s\S]*?)(\n\})/,
+        `$1${SPOTLESS_RESOLUTION}$2`,
+      );
+    }
+    return c;
+  });
   return withAppBuildGradle(config, (c) => {
     let g = c.modResults.contents;
 

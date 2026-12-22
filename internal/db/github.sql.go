@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearGitProviderToken = `-- name: ClearGitProviderToken :exec
+update git_provider_settings set token_enc = null, updated_at = now()
+where provider = $1
+`
+
+func (q *Queries) ClearGitProviderToken(ctx context.Context, provider string) error {
+	_, err := q.db.Exec(ctx, clearGitProviderToken, provider)
+	return err
+}
+
 const createGitHubIssue = `-- name: CreateGitHubIssue :one
 insert into issues (project_id, number, title, description, status, priority,
                     github_node_id, github_repo_id, github_number, origin,
@@ -94,6 +104,15 @@ func (q *Queries) DeleteGitHubApp(ctx context.Context) error {
 	return err
 }
 
+const deleteGitProviderSetting = `-- name: DeleteGitProviderSetting :exec
+delete from git_provider_settings where provider = $1
+`
+
+func (q *Queries) DeleteGitProviderSetting(ctx context.Context, provider string) error {
+	_, err := q.db.Exec(ctx, deleteGitProviderSetting, provider)
+	return err
+}
+
 const deleteInstallation = `-- name: DeleteInstallation :exec
 delete from github_installations where installation_id = $1
 `
@@ -169,6 +188,23 @@ func (q *Queries) GetGitHubApp(ctx context.Context) (GithubApp, error) {
 		&i.PrivateKeyEnc,
 		&i.WebhookSecretEnc,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getGitProviderSetting = `-- name: GetGitProviderSetting :one
+select provider, base_url, token_enc, enabled, updated_at from git_provider_settings where provider = $1
+`
+
+func (q *Queries) GetGitProviderSetting(ctx context.Context, provider string) (GitProviderSetting, error) {
+	row := q.db.QueryRow(ctx, getGitProviderSetting, provider)
+	var i GitProviderSetting
+	err := row.Scan(
+		&i.Provider,
+		&i.BaseUrl,
+		&i.TokenEnc,
+		&i.Enabled,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -304,6 +340,36 @@ func (q *Queries) ListAllRepos(ctx context.Context) ([]Repository, error) {
 			&i.LinkedBy,
 			&i.CreatedAt,
 			&i.Provider,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGitProviderSettings = `-- name: ListGitProviderSettings :many
+select provider, base_url, token_enc, enabled, updated_at from git_provider_settings order by provider
+`
+
+func (q *Queries) ListGitProviderSettings(ctx context.Context) ([]GitProviderSetting, error) {
+	rows, err := q.db.Query(ctx, listGitProviderSettings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GitProviderSetting{}
+	for rows.Next() {
+		var i GitProviderSetting
+		if err := rows.Scan(
+			&i.Provider,
+			&i.BaseUrl,
+			&i.TokenEnc,
+			&i.Enabled,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -609,6 +675,43 @@ func (q *Queries) UpsertGitHubApp(ctx context.Context, arg UpsertGitHubAppParams
 		arg.WebhookSecretEnc,
 	)
 	return err
+}
+
+const upsertGitProviderSetting = `-- name: UpsertGitProviderSetting :one
+insert into git_provider_settings (provider, base_url, token_enc, enabled)
+values ($1, $2, $3, $4)
+on conflict (provider) do update set
+    base_url = excluded.base_url,
+    token_enc = coalesce(excluded.token_enc, git_provider_settings.token_enc),
+    enabled = excluded.enabled,
+    updated_at = now()
+returning provider, base_url, token_enc, enabled, updated_at
+`
+
+type UpsertGitProviderSettingParams struct {
+	Provider string `json:"provider"`
+	BaseUrl  string `json:"base_url"`
+	TokenEnc []byte `json:"token_enc"`
+	Enabled  bool   `json:"enabled"`
+}
+
+// narg(token_enc) null keeps the stored token when updating URL/enabled only.
+func (q *Queries) UpsertGitProviderSetting(ctx context.Context, arg UpsertGitProviderSettingParams) (GitProviderSetting, error) {
+	row := q.db.QueryRow(ctx, upsertGitProviderSetting,
+		arg.Provider,
+		arg.BaseUrl,
+		arg.TokenEnc,
+		arg.Enabled,
+	)
+	var i GitProviderSetting
+	err := row.Scan(
+		&i.Provider,
+		&i.BaseUrl,
+		&i.TokenEnc,
+		&i.Enabled,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const upsertInstallation = `-- name: UpsertInstallation :one

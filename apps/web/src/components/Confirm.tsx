@@ -8,6 +8,8 @@ type Req = {
   title: string;
   body?: string;
   confirmLabel?: string;
+  /** False for a step that is final but not harmful, such as a merge. */
+  danger?: boolean;
 };
 
 const [req, setReq] = createSignal<
@@ -32,6 +34,7 @@ export function ConfirmHost() {
       title={req()?.title ?? ""}
       body={req()?.body}
       confirmLabel={req()?.confirmLabel ?? "Delete"}
+      danger={req()?.danger}
       onConfirm={() => close(true)}
     />
   );

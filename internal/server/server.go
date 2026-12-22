@@ -306,11 +306,18 @@ func accessLog(log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
-		log.Info("http",
+		status := c.Writer.Status()
+		p := c.Request.URL.Path
+		fields := []zap.Field{
 			zap.String("method", c.Request.Method),
-			zap.String("path", c.Request.URL.Path),
-			zap.Int("status", c.Writer.Status()),
+			zap.String("path", p),
+			zap.Int("status", status),
 			zap.Duration("dur", time.Since(start)),
-		)
+		}
+		if status < 400 && (p == "/api/health" || strings.HasSuffix(p, "/presence/viewing")) {
+			log.Debug("http", fields...)
+			return
+		}
+		log.Info("http", fields...)
 	}
 }

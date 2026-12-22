@@ -23,7 +23,7 @@ type Def struct {
 func Defaults() []Def {
 	return []Def{
 		{ID: "backlog", Label: "Backlog", Color: "#78716c"},
-		{ID: "todo", Label: "To do", Color: "#0891b2"},
+		{ID: "todo", Label: "To do", Color: "#2563eb"},
 		{ID: "in_progress", Label: "In progress", Color: "#d97706"},
 		{ID: "review", Label: "In review", Color: "#7c3aed"},
 		{ID: "other", Label: "Other", Color: "#64748b"},

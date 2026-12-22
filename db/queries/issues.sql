@@ -14,30 +14,36 @@ returning *;
 
 -- name: GetIssueForUser :one
 select i.*, u.name as assignee_name, u.avatar_key as assignee_avatar,
+       ag.name as agent_name, ag.avatar_key as agent_avatar,
        gr.owner as github_repo_owner, gr.name as github_repo_name,
        gr.installation_id as github_installation_id
 from issues i
 join projects p on p.id = i.project_id
 join workspace_members wm on wm.workspace_id = p.workspace_id and wm.user_id = sqlc.arg(user_id)
 left join users u on u.id = i.assignee_id
+left join agents ag on ag.id = i.agent_id
 left join repositories gr on gr.id = i.github_repo_id
 where i.id = sqlc.arg(id);
 
 -- name: GetIssueByID :one
 select i.*, u.name as assignee_name, u.avatar_key as assignee_avatar,
+       ag.name as agent_name, ag.avatar_key as agent_avatar,
        gr.owner as github_repo_owner, gr.name as github_repo_name
 from issues i
 left join users u on u.id = i.assignee_id
+left join agents ag on ag.id = i.agent_id
 left join repositories gr on gr.id = i.github_repo_id
 where i.id = sqlc.arg(id);
 
 -- name: ListIssuesForUser :many
 select i.*, u.name as assignee_name, u.avatar_key as assignee_avatar,
+       ag.name as agent_name, ag.avatar_key as agent_avatar,
        gr.owner as github_repo_owner, gr.name as github_repo_name
 from issues i
 join projects p on p.id = i.project_id
 join workspace_members wm on wm.workspace_id = p.workspace_id and wm.user_id = sqlc.arg(user_id)
 left join users u on u.id = i.assignee_id
+left join agents ag on ag.id = i.agent_id
 left join repositories gr on gr.id = i.github_repo_id
 where i.project_id = sqlc.arg(project_id)
   and (sqlc.narg(status)::text is null or i.status = sqlc.narg(status))
@@ -61,6 +67,17 @@ returning *;
 -- name: SetIssueAssignee :exec
 update issues set assignee_id = sqlc.arg(assignee_id), updated_at = now()
 where id = sqlc.arg(id);
+
+-- name: SetIssueAgent :exec
+update issues set agent_id = sqlc.arg(agent_id), updated_at = now()
+where id = sqlc.arg(id);
+
+-- name: AgentInProjectWorkspace :one
+select exists (
+    select 1 from projects p
+    join agents a on a.workspace_id = p.workspace_id
+    where p.id = sqlc.arg(project_id) and a.id = sqlc.arg(agent_id)
+);
 
 -- name: TouchIssue :exec
 update issues set updated_at = now() where id = sqlc.arg(id);

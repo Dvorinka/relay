@@ -68,7 +68,7 @@ func (s *Service) postDue(ctx context.Context) {
 		}
 		var tags []string
 		_ = json.Unmarshal(r.Tags, &tags)
-		_, _, err = s.createMessage(ctx, conv, r.UserID, r.Body,
+		_, _, _, err = s.createMessage(ctx, conv, r.UserID, r.Body,
 			r.ParentID, nil, tags, false, pgtype.Text{})
 		if err != nil {
 			// Body was validated at schedule time; a failure here means the

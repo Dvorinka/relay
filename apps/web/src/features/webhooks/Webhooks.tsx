@@ -1,60 +1,99 @@
-// Outbound webhook management for a project. Agents point their listener
-// here; Relay POSTs a signed event envelope for each matching domain event.
+// The two doors between a project and other software. Out: Relay POSTs a
+// signed envelope for each event a subscription picked. In: anything that can
+// POST JSON gets an address and its payload lands as a message.
 import type {
   InboundHook,
   InboundPayloadMap,
   WebhookDelivery,
   WebhookSubscription,
 } from "@relay/api-client";
-import {
-  createEffect,
-  createResource,
-  createSignal,
-  For,
-  Show,
-} from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
+import { Menu, MenuItem } from "../../components/Menu";
+import { Select } from "../../components/Select";
+import { CopyValue, SettingsSection } from "../../components/settings";
 import {
   ConfirmDialog,
+  Field,
   FormError,
   inputClass,
+  listClass,
+  primaryButtonClass,
+  secondaryButtonClass,
   Spinner,
-  Tip,
 } from "../../components/ui";
-import { Select } from "../../components/Select";
+import { DotsIcon } from "../../components/icons";
 import { api } from "../../lib/api";
 import { net } from "../../lib/net";
 import { timeAgo } from "../../lib/time";
 
-function Deliveries(props: { webhookId: string }) {
+// What an event is called by people. The catalogue comes from the server, so
+// one we have no words for yet falls back to its own name.
+const EVENT: Record<string, [group: string, label: string]> = {
+  "message.created": ["Chat", "New message"],
+  "attachment.created": ["Chat", "New file"],
+  "thread.created": ["Chat", "Thread started"],
+  "thread.updated": ["Chat", "Thread changed"],
+  "thread.deleted": ["Chat", "Thread deleted"],
+  "issue.created": ["Work", "Issue created"],
+  "issue.updated": ["Work", "Issue changed"],
+  "todo.changed": ["Work", "To do changed"],
+  "journal.changed": ["Work", "Work journal entry"],
+  "review.created": ["Reviews", "Review asked for"],
+  "review.responded": ["Reviews", "Verdict given"],
+  "github.ci": ["Reviews", "Checks finished"],
+  "idea.created": ["Ideas", "Idea added"],
+  "idea.updated": ["Ideas", "Idea changed"],
+  "idea.deleted": ["Ideas", "Idea deleted"],
+  "channel.created": ["Project", "Channel created"],
+  "channel.updated": ["Project", "Channel changed"],
+  "channel.deleted": ["Project", "Channel deleted"],
+  "project.updated": ["Project", "Project changed"],
+};
+const DEFAULTS = [
+  "message.created",
+  "issue.created",
+  "issue.updated",
+  "todo.changed",
+  "review.created",
+  "review.responded",
+  "attachment.created",
+];
+const eventLabel = (e: string) =>
+  e === "*" ? "Everything" : (EVENT[e]?.[1] ?? (e === "webhook.test" ? "Test" : e));
+
+const failed = (e: unknown, what: string) => (e instanceof Error && e.message ? e.message : what);
+
+function StateDot(props: { on: boolean }) {
+  return (
+    <span
+      class={`h-2 w-2 shrink-0 rounded-full ${props.on ? "bg-good" : "bg-border-hi"}`}
+      aria-hidden="true"
+    />
+  );
+}
+
+function Deliveries(props: { webhookId: string; tick: number }) {
   const [rows] = createResource(
-    () => props.webhookId,
-    (id) => api.webhookDeliveries(id).then((r) => r.deliveries),
+    () => ({ id: props.webhookId, tick: props.tick }),
+    ({ id }) => api.webhookDeliveries(id).then((r) => r.deliveries),
   );
   return (
-    <ul class="mt-2 divide-y divide-border rounded-md border border-border text-[12px]">
+    <ul class="mt-3 divide-y divide-border rounded-lg bg-sunken text-base">
       <For
-        each={rows()}
-        fallback={
-          <li class="px-3 py-2.5 text-muted">
-            {rows.loading ? "Loading…" : "No deliveries yet"}
-          </li>
-        }
+        each={rows.latest}
+        fallback={<li class="px-3.5 py-3 text-muted">{rows.loading ? "Loading" : "Nothing sent yet."}</li>}
       >
         {(d: WebhookDelivery) => (
-          <li class="flex items-center gap-3 px-3 py-2">
-            <span
-              class={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                d.success ? "bg-emerald-500" : "bg-red-500"
-              }`}
-            />
-            <span class="font-mono text-[11px]">{d.event_type}</span>
-            <span class="text-muted">
-              {d.status_code ?? "—"} · {d.attempts}{" "}
-              {d.attempts === 1 ? "attempt" : "attempts"} · {d.duration_ms}ms
+          <li class="flex flex-wrap items-baseline gap-x-3 px-3.5 py-2.5">
+            <span class={`w-20 shrink-0 font-semibold ${d.success ? "text-good" : "text-bad"}`}>
+              {d.success ? "Received" : "Failed"}
             </span>
-            <span class="ml-auto shrink-0 text-[11px] text-muted">
-              {timeAgo(d.created_at)}
+            <span class="min-w-0 flex-1 truncate">{eventLabel(d.event_type)}</span>
+            <span class="text-sm tabular-nums text-muted">
+              {d.status_code ? `Answer ${d.status_code}` : "No answer"}
+              {d.attempts > 1 ? ` after ${d.attempts} tries` : ""}
             </span>
+            <span class="w-16 text-right text-sm text-muted">{timeAgo(d.created_at)}</span>
           </li>
         )}
       </For>
@@ -62,106 +101,74 @@ function Deliveries(props: { webhookId: string }) {
   );
 }
 
-function WebhookRow(props: {
-  w: WebhookSubscription;
-  onChanged: () => void;
-}) {
+function WebhookRow(props: { w: WebhookSubscription; onChanged: () => void }) {
   const [showDeliveries, setShowDeliveries] = createSignal(false);
+  const [tick, setTick] = createSignal(0);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [err, setErr] = createSignal("");
   const w = () => props.w;
 
-  const toggle = async () => {
+  const run = async (fn: () => Promise<unknown>, what: string) => {
+    setErr("");
     try {
-      await api.updateWebhook(w().id!, { active: !w().active });
+      await fn();
       props.onChanged();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "update failed");
+      setErr(failed(e, what));
     }
   };
-  const remove = async () => {
-    setConfirmDelete(false);
-    try {
-      await api.deleteWebhook(w().id!);
-      props.onChanged();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "delete failed");
-    }
-  };
-  const test = async () => {
-    try {
+  const test = () =>
+    run(async () => {
       await api.testWebhook(w().id!);
       setShowDeliveries(true);
-      setTimeout(() => props.onChanged(), 800);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "test failed");
-    }
-  };
+      // The server delivers in the background; look again once it has.
+      setTimeout(() => setTick((t) => t + 1), 900);
+    }, "The test was not sent.");
 
   return (
-    <li class="rounded-md border border-border px-3 py-2.5">
-      <div class="flex items-center gap-2.5">
-        <span
-          class={`h-1.5 w-1.5 shrink-0 rounded-full ${
-            w().active ? "bg-emerald-500" : "bg-muted/40"
-          }`}
-        />
-        <span class="min-w-0 flex-1 truncate font-mono text-[12px]">
-          {w().url}
-        </span>
-        <span class="shrink-0 font-mono text-[10px] text-muted">
-          {w().secret_hint}
-        </span>
-      </div>
-      <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-        <For each={w().events}>
-          {(e) => (
-            <span class="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted">
-              {e}
-            </span>
-          )}
-        </For>
-        <span class="ml-auto" />
+    <li class="px-4 py-3.5">
+      <div class="flex items-center gap-3">
+        <StateDot on={w().active === true} />
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-md font-medium" title={w().url}>{w().url}</p>
+          <p class="text-base text-muted">
+            {w().active ? "" : "Paused. "}
+            {(w().events ?? []).map(eventLabel).join(", ")}
+          </p>
+        </div>
         <button
           type="button"
-          onClick={test}
-          class="text-[11.5px] text-muted transition-colors hover:text-fg"
+          onClick={() => setShowDeliveries((v) => !v)}
+          aria-expanded={showDeliveries()}
+          class={`${secondaryButtonClass} max-sm:hidden`}
         >
-          Send test
+          {showDeliveries() ? "Hide log" : "Log"}
         </button>
-        <button
-          type="button"
-          onClick={() => setShowDeliveries(!showDeliveries())}
-          class="text-[11.5px] text-muted transition-colors hover:text-fg"
-        >
-          {showDeliveries() ? "Hide deliveries" : "Deliveries"}
-        </button>
-        <button
-          type="button"
-          onClick={toggle}
-          class="text-[11.5px] text-muted transition-colors hover:text-fg"
-        >
-          {w().active ? "Disable" : "Enable"}
-        </button>
-        <button
-          type="button"
-          onClick={() => setConfirmDelete(true)}
-          class="text-[11.5px] text-red-500/80 transition-colors hover:text-red-500"
-        >
-          Delete
-        </button>
+        <Menu label={<DotsIcon class="h-4 w-4" />} ariaLabel={`Options for ${w().url}`} align="right" bare>
+          <MenuItem onClick={() => void test()}>Send a test</MenuItem>
+          <MenuItem onClick={() => setShowDeliveries((v) => !v)}>{showDeliveries() ? "Hide log" : "Show log"}</MenuItem>
+          <MenuItem
+            onClick={() => void run(() => api.updateWebhook(w().id!, { active: !w().active }), "That did not change.")}
+          >
+            {w().active ? "Pause" : "Resume"}
+          </MenuItem>
+          <MenuItem danger onClick={() => setConfirmDelete(true)}>Delete</MenuItem>
+        </Menu>
       </div>
       <FormError message={err()} />
       <Show when={showDeliveries()}>
-        <Deliveries webhookId={w().id!} />
+        <Deliveries webhookId={w().id!} tick={tick()} />
       </Show>
       <ConfirmDialog
         open={confirmDelete()}
         onOpenChange={setConfirmDelete}
-        title="Delete webhook"
-        body={`Delete the webhook for ${w().url}? Deliveries stop immediately; history stays.`}
+        title="Stop sending events"
+        body={`Nothing more is sent to ${w().url}.`}
         confirmLabel="Delete"
-        onConfirm={() => void remove()}
+        onConfirm={() => {
+          setConfirmDelete(false);
+          void run(() => api.deleteWebhook(w().id!), "It was not deleted.");
+        }}
       />
     </li>
   );
@@ -172,47 +179,25 @@ export function WebhooksSection(props: { projectId: string }) {
     () => props.projectId,
     (id) => api.listWebhooks(id),
   );
-  // Sensible defaults pre-picked — everything except wildcard; users toggle.
-  const [picked, setPicked] = createSignal<string[]>([
-    "message.created",
-    "issue.created",
-    "issue.updated",
-    "todo.changed",
-    "review.created",
-    "review.responded",
-    "attachment.created",
-  ]);
-  // Prefill with this server's base URL — most hooks land back on it. The
-  // ?events= suffix tracks the picked scopes so the URL describes its own
-  // subscription; it stops tracking once the user edits the field.
-  const baseUrl = () => (net.serverUrl() || window.location.origin) + "/";
-  const scopedUrl = () =>
-    picked().length > 0
-      ? `${baseUrl()}?events=${picked().join(",")}`
-      : baseUrl();
-  const [url, setUrl] = createSignal(baseUrl());
-  const [urlTouched, setUrlTouched] = createSignal(false);
-  createEffect(() => {
-    picked(); // track
-    if (!urlTouched()) setUrl(scopedUrl());
-  });
+  const [adding, setAdding] = createSignal(false);
+  const [picked, setPicked] = createSignal<string[]>(DEFAULTS);
+  const [url, setUrl] = createSignal("");
   const [secret, setSecret] = createSignal("");
   const [err, setErr] = createSignal("");
   const [busy, setBusy] = createSignal(false);
 
-  const toggleEvent = (e: string) =>
-    setPicked((p) =>
-      p.includes(e) ? p.filter((x) => x !== e) : [...p, e],
-    );
-  const groupEvents = () => {
-    const cat = data()?.catalog ?? [];
-    const groups: Record<string, string[]> = {};
-    for (const e of cat) {
-      const g = e.split(".")[0]!;
-      (groups[g] ??= []).push(e);
+  const everything = () => picked().includes("*");
+  const groups = () => {
+    const out = new Map<string, string[]>();
+    for (const e of data()?.catalog ?? []) {
+      if (e === "*") continue;
+      const g = EVENT[e]?.[0] ?? "Other";
+      out.set(g, [...(out.get(g) ?? []), e]);
     }
-    return groups;
+    return [...out];
   };
+  const toggle = (e: string) =>
+    setPicked((p) => (p.includes(e) ? p.filter((x) => x !== e) : [...p, e]));
 
   const create = async (managed: boolean) => {
     setErr("");
@@ -220,384 +205,296 @@ export function WebhooksSection(props: { projectId: string }) {
     try {
       const w = await api.createWebhook(props.projectId, {
         url: managed ? undefined : url().trim(),
-        events: picked(),
+        events: everything() ? ["*"] : picked(),
         relay_managed: managed || undefined,
       });
       setSecret(w.secret ?? "");
-      if (!managed) {
-        setUrlTouched(false);
-        setUrl(scopedUrl());
-      }
-      refetch();
+      setUrl("");
+      setPicked(DEFAULTS);
+      setAdding(false);
+      void refetch();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "create failed");
+      setErr(failed(e, "That was not saved. Try again."));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div class="min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto w-full max-w-2xl px-6 py-6">
-        <h2 class="text-[13px] font-semibold">Outbound webhooks</h2>
-        <p class="mt-1 text-[12px] text-muted">
-          Agents and external services subscribe here. Relay POSTs a signed
-          JSON envelope (<code class="font-mono">X-Relay-Signature-256</code>)
-          for each matching event.
-        </p>
-
+    <>
+      <SettingsSection
+        title="Send events out"
+        note="Relay calls an address of yours the moment something happens here. Agents use this to wake up."
+      >
         <Show when={secret()}>
-          <div class="mt-3 rounded-md border border-amber-500/40 bg-amber-500/[0.06] px-3 py-2.5">
-            <p class="text-[11px] font-medium uppercase tracking-wider text-amber-600 dark:text-amber-400">
-              Signing secret — shown once, store it now
-            </p>
-            <p class="mt-1 select-all break-all font-mono text-[12px]">
-              {secret()}
-            </p>
-          </div>
+          <CopyValue once label="Signing secret" value={secret()} />
         </Show>
-
-        <ul class="mt-4 flex flex-col gap-2">
-          <Show when={data.state === "ready"} fallback={<Spinner />}>
-            <For
-              each={data()!.webhooks}
-              fallback={
-                <li class="rounded-md border border-dashed border-border px-4 py-6 text-center text-[12.5px] text-muted">
-                  No subscriptions — add a URL and pick events below.
-                </li>
-              }
-            >
-              {(w) => <WebhookRow w={w} onChanged={refetch} />}
-            </For>
+        <Show when={data.state === "ready"} fallback={<Spinner />}>
+          <Show
+            when={data()!.webhooks.length > 0}
+            fallback={
+              <Show when={!adding()}>
+                <p class="text-md text-muted">Nothing is sent anywhere yet.</p>
+              </Show>
+            }
+          >
+            <ul class={listClass.replace("overflow-hidden ", "")}>
+              <For each={data()!.webhooks}>{(w) => <WebhookRow w={w} onChanged={refetch} />}</For>
+            </ul>
           </Show>
-        </ul>
-
-        <h3 class="mb-2 mt-6 text-[12px] font-semibold uppercase tracking-wider text-muted">
-          New subscription
-        </h3>
-
-        {/* Event scopes first — a managed listener needs nothing else. */}
-        <Show when={data()?.catalog}>
-          <div class="mt-1 flex flex-col gap-2">
-            <For each={Object.entries(groupEvents())}>
-              {([group, events]) => (
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPicked((p) =>
-                        events.every((e) => p.includes(e))
-                          ? p.filter((x) => !events.includes(x))
-                          : [...new Set([...p, ...events])],
-                      )
-                    }
-                    class="w-24 shrink-0 rounded-md border border-border px-2 py-1 text-left font-mono text-[11px] font-semibold text-muted transition-colors hover:text-fg"
-                  >
-                    {group}.*
-                  </button>
-                  <For each={events}>
-                    {(e) => (
-                      <label
-                        class={`relative flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
-                          picked().includes(e)
-                            ? "border-accent/50 bg-accent/10 text-fg"
-                            : "border-border text-muted hover:text-fg"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={picked().includes(e)}
-                          onChange={() => toggleEvent(e)}
-                          class="sr-only"
-                        />
-                        {e}
-                      </label>
+        </Show>
+        <Show
+          when={adding()}
+          fallback={
+            <div>
+              <button type="button" class={secondaryButtonClass} onClick={() => setAdding(true)}>
+                Add an address
+              </button>
+            </div>
+          }
+        >
+          <form
+            class="flex flex-col gap-5 rounded-xl bg-sunken p-4 sm:p-5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void create(false);
+            }}
+          >
+            <Field label="Address to call">
+              <input
+                type="url"
+                required
+                class={inputClass}
+                placeholder="https://agent.example.com/relay"
+                value={url()}
+                onInput={(e) => setUrl(e.currentTarget.value)}
+              />
+            </Field>
+            <fieldset>
+              <legend class="mb-1.5 text-base font-medium">When this happens</legend>
+              <label class="mb-3 flex w-fit items-center gap-2.5 text-base">
+                <input type="checkbox" checked={everything()} onChange={() => toggle("*")} class="h-4 w-4 accent-fg" />
+                Everything, including events added later
+              </label>
+              <Show when={!everything()}>
+                <div class="grid gap-x-6 gap-y-4 sm:grid-cols-2 xl:grid-cols-3">
+                  <For each={groups()}>
+                    {([group, events]) => (
+                      <div role="group" aria-label={group}>
+                        <p class="mb-1 text-base font-semibold">{group}</p>
+                        <For each={events}>
+                          {(e) => (
+                            <label class="flex items-center gap-2.5 py-1 text-base" title={e}>
+                              <input
+                                type="checkbox"
+                                checked={picked().includes(e)}
+                                onChange={() => toggle(e)}
+                                class="h-4 w-4 accent-fg"
+                              />
+                              {eventLabel(e)}
+                            </label>
+                          )}
+                        </For>
+                      </div>
                     )}
                   </For>
                 </div>
-              )}
-            </For>
-            <Tip
-              text="All events"
-              hint="Subscribe to every current and future event type"
-            >
-              <label
-                class={`relative flex w-fit cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
-                  picked().includes("*")
-                    ? "border-amber-500/50 bg-amber-500/10 text-fg"
-                    : "border-border text-muted hover:text-fg"
-                }`}
+              </Show>
+            </fieldset>
+            <FormError message={err()} />
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={busy() || !url().trim() || picked().length === 0}
+                class={primaryButtonClass}
               >
-                <input
-                  type="checkbox"
-                  checked={picked().includes("*")}
-                  onChange={() => toggleEvent("*")}
-                  class="sr-only"
-                />
-                * (all events)
-              </label>
-            </Tip>
-          </div>
+                {busy() ? "Adding" : "Add address"}
+              </button>
+              <button type="button" class={secondaryButtonClass} onClick={() => setAdding(false)}>
+                Cancel
+              </button>
+              <p class="text-base text-muted sm:ml-auto">
+                Only trying it out?{" "}
+                <button
+                  type="button"
+                  disabled={busy() || picked().length === 0}
+                  onClick={() => void create(true)}
+                  class="link font-semibold disabled:opacity-40"
+                >
+                  Use a test address
+                </button>
+              </p>
+            </div>
+          </form>
         </Show>
-
-        <div class="mt-4 flex items-start gap-2">
-          <input
-            class={`${inputClass} flex-1`}
-            placeholder="https://agent.example.com/relay/events"
-            value={url()}
-            onInput={(e) => {
-              setUrlTouched(true);
-              setUrl(e.currentTarget.value);
-            }}
-          />
-          <button
-            type="button"
-            disabled={busy() || !url().trim() || picked().length === 0}
-            onClick={() => void create(false)}
-            class="h-[34px] shrink-0 rounded-md bg-accent px-3 text-[12.5px] font-medium text-white transition-opacity disabled:opacity-40"
-          >
-            {busy() ? "Creating…" : "Subscribe"}
-          </button>
-        </div>
-        <p class="mt-1.5 text-[11.5px] text-muted">
-          Or{" "}
-          <button
-            type="button"
-            disabled={busy() || picked().length === 0}
-            onClick={() => void create(true)}
-            class="font-medium text-accent hover:underline disabled:opacity-40"
-          >
-            create a Relay-hosted test listener
-          </button>{" "}
-          — no URL needed; signed deliveries appear under Deliveries.
+        <p class="text-base text-muted">
+          Every call is signed. Check the <code class="font-mono text-sm">X-Relay-Signature-256</code> header with your
+          secret before you trust one.
         </p>
-        <FormError message={err()} />
+      </SettingsSection>
 
-        <InboundHooksSection projectId={props.projectId} />
-      </div>
-    </div>
+      <InboundHooksSection projectId={props.projectId} />
+    </>
   );
 }
 
-// Inbound hooks — the opposite direction: external services POST to a
-// tokenized Relay URL and the payload lands as a message in a channel.
-
-function InboundHookRow(props: {
-  h: InboundHook;
-  hookUrl: string;
-  onChanged: () => void;
-}) {
-  const [confirmDelete, setConfirmDelete] = createSignal(false);
-  const [freshToken, setFreshToken] = createSignal("");
+function InboundHookRow(props: { h: InboundHook; channel: string; onChanged: () => void }) {
+  const [confirm, setConfirm] = createSignal<"delete" | "rotate" | null>(null);
+  const [freshUrl, setFreshUrl] = createSignal("");
   const [editing, setEditing] = createSignal(false);
-  const [editName, setEditName] = createSignal("");
-  const [editKind, setEditKind] = createSignal("");
-  const [editTpl, setEditTpl] = createSignal("");
-  const [editMap, setEditMap] = createSignal("");
+  const [name, setName] = createSignal("");
+  const [kind, setKind] = createSignal("");
+  const [template, setTemplate] = createSignal("");
+  const [map, setMap] = createSignal("");
   const [err, setErr] = createSignal("");
   const h = () => props.h;
 
-  const toggle = async () => {
+  const run = async (fn: () => Promise<unknown>, what: string) => {
+    setErr("");
     try {
-      await api.updateInboundHook(h().id!, { enabled: !h().enabled });
+      await fn();
       props.onChanged();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "update failed");
+      setErr(failed(e, what));
     }
   };
-  const rotate = async () => {
-    try {
-      const r = await api.rotateInboundHook(h().id!);
-      setFreshToken(r.url);
-      props.onChanged();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "rotate failed");
-    }
-  };
-  const remove = async () => {
-    setConfirmDelete(false);
-    try {
-      await api.deleteInboundHook(h().id!);
-      props.onChanged();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "delete failed");
-    }
+  const edit = () => {
+    setName(h().name);
+    setKind(h().kind ?? "");
+    setTemplate(h().header_template ?? "");
+    setMap(JSON.stringify(h().payload_map ?? {}, null, 2));
+    setEditing(true);
   };
   const save = async () => {
     let payloadMap: InboundPayloadMap;
     try {
-      const parsed: unknown = JSON.parse(editMap().trim() || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("payload map must be a JSON object");
-      }
+      const parsed: unknown = JSON.parse(map().trim() || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+      // SAFETY: a plain object; the server validates every path in it.
       payloadMap = parsed as InboundPayloadMap;
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "payload map is not valid JSON");
+    } catch {
+      setErr('The field map must be a JSON object, for example {"message": "alert.title"}.');
       return;
     }
-    try {
+    await run(async () => {
       await api.updateInboundHook(h().id!, {
-        ...(editName().trim() ? { name: editName().trim() } : {}),
-        kind: editKind().trim(),
-        header_template: editTpl().trim(),
+        ...(name().trim() ? { name: name().trim() } : {}),
+        kind: kind().trim(),
+        header_template: template().trim(),
         payload_map: payloadMap,
       });
       setEditing(false);
-      props.onChanged();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "save failed");
-    }
+    }, "That did not save. Try again.");
   };
 
   return (
-    <li class="rounded-md border border-border px-3 py-2.5">
-      <div class="flex items-center gap-2.5">
-        <span
-          class={`h-1.5 w-1.5 shrink-0 rounded-full ${
-            h().enabled ? "bg-emerald-500" : "bg-muted/40"
-          }`}
-        />
-        <span class="min-w-0 flex-1 truncate text-[12.5px] font-medium">
-          {h().name}
-        </span>
-        <Show when={h().kind}>
-          <span class="shrink-0 rounded-full border border-accent/40 bg-accent-soft/60 px-1.5 py-px font-mono text-[9.5px] font-medium lowercase tracking-wide text-accent-ink">
-            {h().kind}
-          </span>
-        </Show>
-        <span class="shrink-0 font-mono text-[10px] text-muted">
-          {h().token_hint}
-        </span>
-        <span class="shrink-0 text-[11px] text-muted">
-          {h().last_used_at
-            ? `used ${timeAgo(h().last_used_at!)}`
-            : "never used"}
-        </span>
+    <li class="px-4 py-3.5">
+      <div class="flex items-center gap-3">
+        <StateDot on={h().enabled === true} />
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-md font-medium">{h().name}</p>
+          <p class="truncate text-base text-muted">
+            {h().enabled ? "" : "Paused. "}
+            Posts in {props.channel || "a channel"}
+            {h().last_used_at ? `, last used ${timeAgo(h().last_used_at!)}` : ", never used"}
+          </p>
+        </div>
+        <Menu label={<DotsIcon class="h-4 w-4" />} ariaLabel={`Options for ${h().name}`} align="right" bare>
+          <MenuItem onClick={edit}>Edit</MenuItem>
+          <MenuItem onClick={() => setConfirm("rotate")}>Get a new address</MenuItem>
+          <MenuItem
+            onClick={() =>
+              void run(() => api.updateInboundHook(h().id!, { enabled: !h().enabled }), "That did not change.")
+            }
+          >
+            {h().enabled ? "Pause" : "Resume"}
+          </MenuItem>
+          <MenuItem danger onClick={() => setConfirm("delete")}>Delete</MenuItem>
+        </Menu>
       </div>
-      <Show when={freshToken()}>
-        <div class="mt-2 rounded-md border border-amber-500/40 bg-amber-500/[0.06] px-2.5 py-2">
-          <p class="text-[10.5px] font-medium uppercase tracking-wider text-amber-600 dark:text-amber-400">
-            New URL — shown once
-          </p>
-          <p class="mt-0.5 select-all break-all font-mono text-[11.5px]">
-            {freshToken()}
-          </p>
+      <Show when={freshUrl()}>
+        <div class="mt-3">
+          <CopyValue once label="New address" value={freshUrl()} />
         </div>
       </Show>
-      <div class="mt-1.5 flex items-center gap-2">
-        <code class="min-w-0 flex-1 truncate rounded border border-border/60 px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
-          POST {props.hookUrl}
-        </code>
-        <button
-          type="button"
-          onClick={() => void navigator.clipboard.writeText(props.hookUrl)}
-          class="shrink-0 text-[11.5px] text-muted transition-colors hover:text-fg"
-        >
-          Copy URL
-        </button>
-        <button
-          type="button"
-          onClick={toggle}
-          class="shrink-0 text-[11.5px] text-muted transition-colors hover:text-fg"
-        >
-          {h().enabled ? "Disable" : "Enable"}
-        </button>
-        <button
-          type="button"
-          onClick={rotate}
-          class="shrink-0 text-[11.5px] text-muted transition-colors hover:text-fg"
-        >
-          Rotate
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setEditName(h().name);
-            setEditKind(h().kind ?? "");
-            setEditTpl(h().header_template ?? "");
-            setEditMap(JSON.stringify(h().payload_map ?? {}, null, 2));
-            setEditing(!editing());
-          }}
-          class="shrink-0 text-[11.5px] text-muted transition-colors hover:text-fg"
-        >
-          Edit
-        </button>
-        <button
-          type="button"
-          onClick={() => setConfirmDelete(true)}
-          class="shrink-0 text-[11.5px] text-red-500/80 transition-colors hover:text-red-500"
-        >
-          Delete
-        </button>
-      </div>
       <Show when={editing()}>
-        <div class="mt-2 flex flex-col gap-1.5 rounded-md border border-border bg-hover/40 px-2.5 py-2">
-          <input
-            class={`${inputClass} h-7 text-[11.5px]`}
-            value={editName()}
-            onInput={(e) => setEditName(e.currentTarget.value)}
-            placeholder="Hook name"
-            aria-label="Hook name"
-          />
-          <input
-            class={`${inputClass} h-7 font-mono text-[11.5px]`}
-            value={editKind()}
-            onInput={(e) => setEditKind(e.currentTarget.value)}
-            placeholder="Default kind — bug, feature, … (payload kind wins)"
-            aria-label="Default report kind"
-            maxLength={40}
-          />
-          <input
-            class={`${inputClass} h-7 font-mono text-[11.5px]`}
-            value={editTpl()}
-            onInput={(e) => setEditTpl(e.currentTarget.value)}
-            placeholder="Header template — {from} {subject} {kind} {key}"
-            aria-label="Header template"
-          />
-          <textarea
-            class={`${inputClass} min-h-28 resize-y py-1.5 font-mono text-[11px] leading-relaxed`}
-            value={editMap()}
-            onInput={(e) => setEditMap(e.currentTarget.value)}
-            placeholder={'{"message":"alerts.*.annotations.description"}'}
-            aria-label="Payload mapping JSON"
-            spellcheck={false}
-          />
-          <p class="text-[10.5px] leading-snug text-muted">
-            Payload map translates third-party JSON: target field → dot path.
-            Numeric segments index arrays, <code>*</code> walks every array
-            item, missing paths fall back to the standard fields. Send{" "}
-            <code>{"{}"}</code> to clear.
-          </p>
-          <div class="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setEditing(false)}
-              class="text-[11.5px] text-muted transition-colors hover:text-fg"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void save()}
-              class="rounded bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white"
-            >
-              Save
-            </button>
+        <form
+          class="mt-3 flex flex-col gap-4 rounded-lg bg-sunken p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <div class="grid gap-4 sm:grid-cols-2">
+            <Field label="Name">
+              <input class={inputClass} value={name()} onInput={(e) => setName(e.currentTarget.value)} />
+            </Field>
+            <Field label="Label on its messages">
+              <input
+                class={inputClass}
+                value={kind()}
+                onInput={(e) => setKind(e.currentTarget.value)}
+                placeholder="bug"
+                maxLength={40}
+              />
+            </Field>
           </div>
-        </div>
+          <Field label="First line of each message">
+            <input
+              class={`${inputClass} font-mono !text-sm`}
+              value={template()}
+              onInput={(e) => setTemplate(e.currentTarget.value)}
+              placeholder="{from} {subject} {kind} {key}"
+            />
+          </Field>
+          <Field label="Field map">
+            <textarea
+              class={`${inputClass} min-h-28 resize-y font-mono !text-sm`}
+              value={map()}
+              onInput={(e) => setMap(e.currentTarget.value)}
+              placeholder={'{"message": "alerts.*.annotations.description"}'}
+              spellcheck={false}
+            />
+            <span class="mt-1.5 block text-base text-muted">
+              For software that sends its own format: which part of it goes in which field. Use * for every item in a
+              list.
+            </span>
+          </Field>
+          <div class="flex gap-2">
+            <button type="submit" class={primaryButtonClass}>Save</button>
+            <button type="button" class={secondaryButtonClass} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </form>
       </Show>
       <FormError message={err()} />
       <ConfirmDialog
-        open={confirmDelete()}
-        onOpenChange={setConfirmDelete}
-        title="Delete inbound hook"
-        body={`Delete "${h().name}"? The token stops working immediately.`}
-        confirmLabel="Delete"
-        onConfirm={() => void remove()}
+        open={confirm() !== null}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={confirm() === "rotate" ? "Get a new address" : `Delete ${h().name}`}
+        body="The current address stops working right away."
+        confirmLabel={confirm() === "rotate" ? "Get a new address" : "Delete"}
+        onConfirm={() => {
+          const what = confirm();
+          setConfirm(null);
+          if (what === "delete") void run(() => api.deleteInboundHook(h().id!), "It was not deleted.");
+          else
+            void run(async () => {
+              setFreshUrl((await api.rotateInboundHook(h().id!)).url);
+            }, "The address did not change.");
+        }}
       />
     </li>
   );
 }
+
+const FIELDS: [name: string, does: string][] = [
+  ["message", "The text. The only one you need."],
+  ["from", "Who sent it."],
+  ["subject", "A heading above the text."],
+  ["key", "Messages with the same key go in one thread."],
+  ["kind", "A label, such as bug."],
+  ["attachments", "Up to 5 files, as base64."],
+];
 
 function InboundHooksSection(props: { projectId: string }) {
   const [hooks, { refetch }] = createResource(
@@ -608,14 +505,17 @@ function InboundHooksSection(props: { projectId: string }) {
     () => props.projectId,
     (id) => api.listChannels(id).then((r) => r.channels),
   );
+  const [adding, setAdding] = createSignal(false);
   const [name, setName] = createSignal("");
   const [convId, setConvId] = createSignal("");
   const [freshUrl, setFreshUrl] = createSignal("");
   const [err, setErr] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const base = () => (net.serverUrl() || window.location.origin) + "/api/hooks/";
+  const channelName = (id?: string) => channels()?.find((c) => c.id === id)?.name ?? "";
 
-  const create = async () => {
+  const create = async (e: SubmitEvent) => {
+    e.preventDefault();
     if (!name().trim() || !convId() || busy()) return;
     setBusy(true);
     setErr("");
@@ -626,91 +526,105 @@ function InboundHooksSection(props: { projectId: string }) {
       });
       setFreshUrl(r.url);
       setName("");
-      refetch();
+      setAdding(false);
+      void refetch();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "create failed");
+      setErr(failed(e, "That was not saved. Try again."));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <>
-      <h2 class="mt-10 text-[13px] font-semibold">Inbound hooks</h2>
-      <p class="mt-1 text-[12px] text-muted">
-        CI alerts, deploy bots, monitoring, support intake — anything that
-        can POST JSON. <code class="font-mono">{"{message: \"...\"}"}</code>{" "}
-        lands in the target channel, tagged with the hook name. Optional
-        fields: <code class="font-mono">from</code> attributes an external
-        sender, <code class="font-mono">subject</code> heads the message,{" "}
-        <code class="font-mono">key</code> threads follow-ups under the first
-        post, <code class="font-mono">kind</code> labels the report type
-        (bug, feature — free-form, colored chip),{" "}
-        <code class="font-mono">attachments</code> takes up to 5 base64
-        files (logs, screenshots). Per-hook <em>Edit</em> sets a default
-        kind, a custom header template, and a payload map so nested
-        third-party shapes (Alertmanager, Grafana, Uptime Kuma) ingest
-        without a shim.
-      </p>
-
+    <SettingsSection
+      title="Let software post here"
+      note="Builds, deploys, monitoring, a support form. Each gets its own address, and what it sends lands in a channel."
+    >
       <Show when={freshUrl()}>
-        <div class="mt-3 rounded-md border border-amber-500/40 bg-amber-500/[0.06] px-3 py-2.5">
-          <p class="text-[11px] font-medium uppercase tracking-wider text-amber-600 dark:text-amber-400">
-            Hook URL — shown once, store it now
-          </p>
-          <p class="mt-1 select-all break-all font-mono text-[12px]">
-            {freshUrl()}
-          </p>
-        </div>
+        <CopyValue once label="Address to post to" value={freshUrl()} />
       </Show>
-
-      <ul class="mt-4 flex flex-col gap-2">
-        <Show when={hooks.state === "ready"} fallback={<Spinner />}>
-          <For
-            each={hooks() ?? []}
-            fallback={
-              <li class="rounded-md border border-dashed border-border px-4 py-5 text-center text-[12.5px] text-muted">
-                No inbound hooks — name one and pick a channel below.
-              </li>
-            }
-          >
-            {(h) => (
-              <InboundHookRow
-                h={h}
-                hookUrl={base() + "<token>"}
-                onChanged={refetch}
+      <Show when={hooks.state === "ready"} fallback={<Spinner />}>
+        <Show
+          when={(hooks() ?? []).length > 0}
+          fallback={
+            <Show when={!adding()}>
+              <p class="text-md text-muted">Nothing posts here yet.</p>
+            </Show>
+          }
+        >
+          <ul class={listClass.replace("overflow-hidden ", "")}>
+            <For each={hooks()}>
+              {(h) => <InboundHookRow h={h} channel={channelName(h.conversation_id)} onChanged={refetch} />}
+            </For>
+          </ul>
+        </Show>
+      </Show>
+      <Show
+        when={adding()}
+        fallback={
+          <div>
+            <button
+              type="button"
+              class={secondaryButtonClass}
+              disabled={(channels() ?? []).length === 0}
+              onClick={() => setAdding(true)}
+            >
+              Create an address
+            </button>
+            <Show when={channels.state === "ready" && (channels() ?? []).length === 0}>
+              <p class="mt-2 text-base text-muted">Add a channel to this project first, for the messages to land in.</p>
+            </Show>
+          </div>
+        }
+      >
+        <form onSubmit={create} class="flex flex-wrap items-end gap-3 rounded-xl bg-sunken p-4 sm:p-5">
+          <div class="min-w-[12rem] flex-1">
+            <Field label="What is posting">
+              <input
+                class={inputClass}
+                placeholder="Nightly build"
+                value={name()}
+                onInput={(e) => setName(e.currentTarget.value)}
               />
+            </Field>
+          </div>
+          <div>
+            <p class="mb-1.5 text-base font-medium">Channel</p>
+            <Select
+              ariaLabel="Channel"
+              value={convId()}
+              onChange={setConvId}
+              options={[
+                { value: "", label: "Choose one" },
+                ...(channels() ?? []).map((ch) => ({ value: ch.id, label: ch.name ?? "" })),
+              ]}
+            />
+          </div>
+          <button type="submit" disabled={busy() || !name().trim() || !convId()} class={primaryButtonClass}>
+            {busy() ? "Creating" : "Create"}
+          </button>
+          <button type="button" class={secondaryButtonClass} onClick={() => setAdding(false)}>
+            Cancel
+          </button>
+        </form>
+      </Show>
+      <FormError message={err()} />
+      <details class="group text-base">
+        <summary class="link w-fit cursor-pointer list-none font-semibold">What to send</summary>
+        <p class="mt-3 text-muted">
+          A POST with JSON to <code class="break-all font-mono text-sm">{base()}</code> followed by your token.
+        </p>
+        <dl class="mt-2 divide-y divide-border">
+          <For each={FIELDS}>
+            {([field, does]) => (
+              <div class="flex gap-4 py-2">
+                <dt class="w-28 shrink-0 font-mono text-sm leading-[inherit]">{field}</dt>
+                <dd class="text-muted">{does}</dd>
+              </div>
             )}
           </For>
-        </Show>
-      </ul>
-
-      <div class="mt-4 flex items-center gap-2">
-        <input
-          class={`${inputClass} flex-1`}
-          placeholder="Hook name — e.g. ci-alerts"
-          value={name()}
-          onInput={(e) => setName(e.currentTarget.value)}
-        />
-        <Select
-          ariaLabel="Channel"
-          value={convId()}
-          onChange={setConvId}
-          options={[
-            { value: "", label: "channel…" },
-            ...(channels() ?? []).map((ch) => ({ value: ch.id, label: ch.name ?? "" })),
-          ]}
-        />
-        <button
-          type="button"
-          disabled={busy() || !name().trim() || !convId()}
-          onClick={() => void create()}
-          class="h-[34px] shrink-0 rounded-md bg-accent px-3 text-[12.5px] font-medium text-white transition-opacity disabled:opacity-40"
-        >
-          {busy() ? "Creating…" : "Create hook"}
-        </button>
-      </div>
-      <FormError message={err()} />
-    </>
+        </dl>
+      </details>
+    </SettingsSection>
   );
 }

@@ -17,7 +17,7 @@
         "POST_NOTIFICATIONS"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#0a0a0b",
+        "backgroundColor": "#101318",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -29,6 +29,35 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-font",
+        {
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "Funnel Display",
+                "fontDefinitions": [
+                  { "path": "./assets/fonts/FunnelDisplay-SemiBold.ttf", "weight": 600 }
+                ]
+              },
+              {
+                "fontFamily": "Funnel Sans",
+                "fontDefinitions": [
+                  { "path": "./assets/fonts/FunnelSans-Regular.ttf", "weight": 400 },
+                  { "path": "./assets/fonts/FunnelSans-SemiBold.ttf", "weight": 600 }
+                ]
+              }
+            ]
+          },
+          "ios": {
+            "fonts": [
+              "./assets/fonts/FunnelDisplay-SemiBold.ttf",
+              "./assets/fonts/FunnelSans-Regular.ttf",
+              "./assets/fonts/FunnelSans-SemiBold.ttf"
+            ]
+          }
+        }
+      ],
       "./plugins/withReleaseSigning",
       [
         "expo-notifications",

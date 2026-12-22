@@ -9,15 +9,20 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { Avatar } from "@ark-ui/solid";
-import { XIcon, PlusIcon, SearchIcon, IssueIcon } from "../../components/icons";
-import { Spinner, Tip } from "../../components/ui";
-import { markGitHub } from "../github/GitHub";
+import { XIcon } from "../../components/icons";
+import { Face, Baton } from "../../components/glyphs";
+import {
+  Empty,
+  listClass,
+  primaryButtonClass,
+  SearchField,
+  Segmented,
+  Spinner,
+} from "../../components/ui";
+import { useBaton } from "../projects/ProjectHead";
 import { api } from "../../lib/api";
 import { confirmDestructive } from "../../components/Confirm";
 import { subscribe } from "../../lib/events";
-import { mediaURL } from "../../lib/net";
-import { initials } from "../../lib/text";
 import { useSession } from "../../stores/session";
 import { useUnreadByIssue } from "../../stores/unread";
 import {
@@ -34,21 +39,23 @@ import { NewIssueDialog } from "./NewIssueDialog";
 
 type Chip = "all" | "open" | "mine" | "done";
 
-const CHIPS: { id: Chip; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "open", label: "Open" },
-  { id: "mine", label: "Mine" },
-  { id: "done", label: "Done" },
+const CHIPS: { value: Chip; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "open", label: "Open" },
+  { value: "mine", label: "Mine" },
+  { value: "done", label: "Done" },
 ];
 
 function IssueRow(props: {
   projectId: string;
+  project: Project;
   issue: Issue;
   selected: boolean;
   onHover: () => void;
   defs: StatusDef[];
 }) {
   const i = () => props.issue;
+  const baton = useBaton();
   const unreadByIssue = useUnreadByIssue();
   const unread = () => unreadByIssue().get(i().id) ?? 0;
   return (
@@ -56,65 +63,42 @@ function IssueRow(props: {
       <A
         href={`/app/p/${props.projectId}/i/${i().id}`}
         onMouseEnter={props.onHover}
-        class={`flex items-center gap-2 px-3 py-2.5 text-[14px] transition-colors sm:py-2 sm:text-[13px] ${
+        class={`flex items-center gap-3 px-4 py-3 text-md transition-colors ${
           props.selected ? "bg-hover" : ""
         }`}
         data-selected={props.selected || undefined}
       >
-        <span class="w-12 shrink-0 font-mono text-[11px] text-muted">
-          {i().key}
-        </span>
-        <span class="min-w-0 flex-1 basis-32 truncate">{i().title}</span>
+        <Baton state={baton(i(), props.project)} class="h-4.5 w-4.5" />
+        <span class="w-14 shrink-0 text-sm tabular-nums text-muted">{i().key}</span>
+        <span class="min-w-0 flex-1 truncate font-medium">{i().title}</span>
         <Show when={unread() > 0}>
-          <Tip text={`${unread()} unread message${unread() === 1 ? "" : "s"}`} hint="Open the issue to read them" side="bottom">
-            <span class="shrink-0 rounded-full bg-accent px-1.5 py-px font-mono text-[10px] font-semibold leading-4 text-white">
-              {unread() > 99 ? "99+" : unread()}
-            </span>
-          </Tip>
-        </Show>
-        <GitHubBadge issue={i()} />
-        <Show when={i().labels.length > 0}>
-          <span class="hidden shrink-0 gap-1 md:flex">
-            <For each={i().labels.slice(0, 3)}>
-              {(l) => <LabelChip label={l} />}
-            </For>
+          <span
+            title={`${unread()} unread`}
+            class="shrink-0 rounded-full bg-fg px-1.5 text-xs font-semibold leading-5 tabular-nums text-bg"
+          >
+            {unread() > 99 ? "99+" : unread()}
           </span>
         </Show>
-        <Tip
-          text={`Priority: ${PRIORITY_LABEL[i().priority]}`}
-          hint="How urgent this issue is — set on the issue page."
-          side="bottom"
-        >
-          <span class="flex w-14 shrink-0 cursor-default items-center gap-1.5 text-[11px] text-muted">
+        <span class="max-sm:hidden"><GitHubBadge issue={i()} /></span>
+        <span class="hidden shrink-0 gap-1 lg:flex">
+          <For each={i().labels.slice(0, 3)}>{(l) => <LabelChip label={l} />}</For>
+        </span>
+        <span class="hidden w-20 shrink-0 items-center gap-1.5 text-sm text-muted md:flex">
+          <Show when={i().priority !== "none"}>
             <PriorityGlyph priority={i().priority} />
-            <Show when={i().priority !== "none"}>
-              {PRIORITY_LABEL[i().priority]}
-            </Show>
-          </span>
-        </Tip>
-        <span class="flex w-20 shrink-0 items-center gap-1.5 text-[11px] text-muted">
+            {PRIORITY_LABEL[i().priority]}
+          </Show>
+        </span>
+        <span class="hidden w-28 shrink-0 items-center gap-1.5 text-sm text-muted sm:flex">
           <StatusDot status={i().status} defs={props.defs} />
           <span class="truncate">{statusLabel(i().status, props.defs)}</span>
         </span>
-        <span class="flex w-24 shrink-0 items-center gap-1.5 text-[12px] text-muted">
-          <Show
-            when={i().assignee}
-            fallback={<span class="text-muted/60">Unassigned</span>}
-          >
+        <span class="flex w-7 shrink-0 justify-end">
+          <Show when={i().assignee}>
             {(a) => (
-              <>
-                <Avatar.Root class="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border border-border bg-surface">
-                  <Avatar.Fallback class="text-[8px] font-medium text-muted">
-                    {initials(a().name)}
-                  </Avatar.Fallback>
-                  <Avatar.Image
-                    src={mediaURL(a().avatar_url)}
-                    alt=""
-                    class="h-full w-full rounded-full object-cover"
-                  />
-                </Avatar.Root>
-                <span class="truncate">{a().name}</span>
-              </>
+              <span title={a().name}>
+                <Face name={a().name} agent={a().kind === "agent"} avatar={a().avatar_url} size={24} />
+              </span>
             )}
           </Show>
         </span>
@@ -128,9 +112,9 @@ function IssueRow(props: {
 function IssueSection(props: {
   label: string;
   hint: string;
-  gh?: boolean;
   issues: Issue[];
   filtered: Issue[];
+  project: Project;
   projectId: string;
   defs: StatusDef[];
   selectedId: string | undefined;
@@ -138,33 +122,17 @@ function IssueSection(props: {
 }) {
   return (
     <Show when={props.issues.length > 0}>
-      <h3 class="mt-4 mb-1.5 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-muted/80 first:mt-0">
-        <Tip
-          text={props.gh ? "GitHub issues" : "Local issues"}
-          hint={props.hint}
-          side="bottom"
-        >
-          <span
-            tabindex={0}
-            class="inline-flex cursor-default items-center text-muted"
-          >
-            {props.gh ? (
-              markGitHub("h-3.5 w-3.5")
-            ) : (
-              <IssueIcon class="h-3.5 w-3.5" />
-            )}
-          </span>
-        </Tip>
+      <h2 class="mb-2 mt-7 flex items-baseline gap-2.5 text-lg font-semibold first:mt-0">
         {props.label}
-        <span class="ml-auto rounded-md bg-surface px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-muted">
-          {props.issues.length}
-        </span>
-      </h3>
-      <ul class="divide-y divide-border overflow-hidden rounded-md border border-border">
+        <span class="font-sans text-base font-normal tabular-nums text-muted">{props.issues.length}</span>
+        <span class="min-w-0 truncate font-sans text-sm font-normal text-muted max-sm:hidden">{props.hint}</span>
+      </h2>
+      <ul class={listClass}>
         <For each={props.issues}>
           {(i) => (
             <IssueRow
               projectId={props.projectId}
+              project={props.project}
               issue={i}
               selected={i.id === props.selectedId}
               onHover={() =>
@@ -328,53 +296,35 @@ export function IssueList(props: { project: Project }) {
 
   return (
     <div class="flex min-h-0 flex-1 flex-col">
-      <div class="flex shrink-0 flex-wrap items-center gap-2 px-6 py-3">
-        <div class="inline-flex rounded-md border border-border p-0.5">
-          <For each={CHIPS}>
-            {(c) => (
-              <button
-                type="button"
-                onClick={() => {
-                  setChip(c.id);
-                  setSelIdx(0);
-                }}
-                class={`rounded-sm px-2.5 py-1 text-[12px] transition-colors ${
-                  chip() === c.id
-                    ? "bg-hover font-medium text-fg"
-                    : "text-muted hover:text-fg"
-                }`}
-              >
-                {c.label}
-              </button>
-            )}
-          </For>
-        </div>
-        <div class="relative">
-          <SearchIcon class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            value={q()}
-            onInput={(e) => {
-              setQ(e.currentTarget.value);
-              setSelIdx(0);
-            }}
-            placeholder="Filter by title"
-            aria-label="Filter issues by title"
-            class="h-8 w-48 rounded-md border border-border bg-bg pl-8 pr-2.5 text-[13px] outline-none transition-colors placeholder:text-muted/60 focus:border-accent"
-          />
-        </div>
+      <div class="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-4 pt-5 sm:px-6">
+        <Segmented
+          label="Which issues"
+          value={chip()}
+          onChange={(c) => {
+            setChip(c);
+            setSelIdx(0);
+          }}
+          options={CHIPS}
+        />
+        <SearchField
+          label="Find by title"
+          value={q()}
+          onInput={(v) => {
+            setQ(v);
+            setSelIdx(0);
+          }}
+          class="w-full sm:w-52"
+        />
         <For each={savedFilters() ?? []}>
           {(f) => (
-            <span class="inline-flex items-center gap-0.5 rounded-full border border-border bg-surface pl-2.5 pr-1 text-[12px]">
-              <Tip text={f.name} hint="Apply this saved view">
-                <button
-                  type="button"
-                  onClick={() => applySaved(f)}
-                  class="py-0.5 text-muted transition-colors hover:text-fg"
-                >
-                  {f.name}
-                </button>
-              </Tip>
+            <span class="inline-flex h-8 items-center gap-0.5 rounded-md border border-border bg-surface pl-3 pr-1.5 text-base font-medium">
+              <button
+                type="button"
+                onClick={() => applySaved(f)}
+                class="py-0.5 text-muted transition-colors hover:text-fg"
+              >
+                {f.name}
+              </button>
               <button
                 type="button"
                 aria-label={`Delete filter ${f.name}`}
@@ -400,18 +350,17 @@ export function IssueList(props: { project: Project }) {
         <Show
           when={savingView()}
           fallback={
-            <Tip text="Save view" hint="Keeps the current chip and search as a named, one-click filter." side="bottom">
-              <button
-                type="button"
-                onClick={() => {
-                  setSavingView(true);
-                  queueMicrotask(() => filterNameEl?.focus());
-                }}
-                class="h-8 rounded-md border border-border px-2.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-              >
-                Save view
-              </button>
-            </Tip>
+            <button
+              type="button"
+              title="Keeps this filter and search as one click"
+              onClick={() => {
+                setSavingView(true);
+                queueMicrotask(() => filterNameEl?.focus());
+              }}
+              class="h-9 rounded-md px-2.5 text-base font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+            >
+              Save this view
+            </button>
           }
         >
           <span class="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-surface pl-2">
@@ -419,7 +368,7 @@ export function IssueList(props: { project: Project }) {
               ref={(el) => (filterNameEl = el)}
               placeholder="View name"
               aria-label="Saved view name"
-              class="w-28 bg-transparent text-[13px] outline-none placeholder:text-muted/60"
+              class="w-28 bg-transparent text-base outline-none placeholder:text-muted/60"
               onKeyDown={(e) => {
                 if (e.key === "Enter") void saveView();
                 if (e.key === "Escape") setSavingView(false);
@@ -428,7 +377,7 @@ export function IssueList(props: { project: Project }) {
             <button
               type="button"
               onClick={() => void saveView()}
-              class="h-full px-2 text-[12px] text-accent-ink transition-colors hover:text-fg"
+              class="h-full px-2 text-sm text-fg transition-colors hover:text-fg"
             >
               Save
             </button>
@@ -442,25 +391,18 @@ export function IssueList(props: { project: Project }) {
             </button>
           </span>
         </Show>
-        <Tip text="New issue" hint="Creates a local Relay issue — press c anywhere in this list." side="bottom">
-          <button
-            type="button"
-            onClick={() => setDialogOpen(true)}
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <PlusIcon class="h-3.5 w-3.5" />
-            New issue
-          </button>
-        </Tip>
+        <button type="button" onClick={() => setDialogOpen(true)} class={primaryButtonClass}>
+          New issue
+        </button>
       </div>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+      <div class="min-h-0 flex-1 overflow-y-auto px-4 pb-10 sm:px-6">
         <Show
           when={issues.state === "ready"}
           fallback={
             <div class="flex justify-center py-10">
               <Show when={issues.state === "errored"} fallback={<Spinner />}>
-                <p class="text-[13px] text-muted">Could not load issues</p>
+                <p class="text-base text-muted">Could not load issues</p>
               </Show>
             </div>
           }
@@ -471,34 +413,36 @@ export function IssueList(props: { project: Project }) {
             }}
           >
             <IssueSection
-              label="Local"
-              hint="Created in Relay — these exist only here, not on GitHub."
+              label="In Relay"
+              hint="These exist only here"
               issues={localIssues()}
               filtered={filtered()}
+              project={props.project}
               projectId={props.project.id}
               defs={defs()}
               selectedId={selectedId()}
               onHover={(i) => setSelIdx(i)}
             />
             <IssueSection
-              label="GitHub"
-              hint="Mirrored from the linked repository — pull requests are under the Pull requests icon."
-              gh
+              label="On GitHub"
+              hint="Kept in step with the linked repository"
               issues={ghIssues()}
               filtered={filtered()}
+              project={props.project}
               projectId={props.project.id}
               defs={defs()}
               selectedId={selectedId()}
               onHover={(i) => setSelIdx(i)}
             />
             <Show when={filtered().length === 0}>
-              <p class="rounded-md border border-border px-3 py-6 text-center text-[13px] text-muted">
-                No issues match
-              </p>
+              <Empty
+                title={(issues() ?? []).length === 0 ? "No issues yet" : "Nothing matches"}
+                note={(issues() ?? []).length === 0 ? "Write down the first piece of work. You can hand it to a person or an agent." : undefined}
+              />
             </Show>
           </div>
-          <p class="mt-2 text-[11px] text-muted/60">
-            j/k or arrows to move · Enter to open · c for a new issue
+          <p class="mt-2 text-sm text-faint max-sm:hidden">
+            Arrow keys move, Enter opens, C starts a new issue.
           </p>
         </Show>
       </div>

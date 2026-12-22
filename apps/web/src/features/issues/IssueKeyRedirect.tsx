@@ -16,7 +16,7 @@ export default function IssueKeyRedirect() {
       fallback={
         <div class="flex h-full items-center justify-center">
           <Show when={issue.state === "errored"} fallback={<Spinner />}>
-            <p class="text-[13px] text-muted">
+            <p class="text-base text-muted">
               No issue {params.key} in this project
             </p>
           </Show>

@@ -2001,7 +2001,7 @@ paths:
               type: object
               required: [title]
               properties:
-                title: { type: string, minLength: 1, maxLength: 200 }
+                title: { type: string, minLength: 1, maxLength: 500 }
                 description: { type: string, maxLength: 20000 }
                 status: { $ref: "#/components/schemas/IssueStatus" }
                 priority: { $ref: "#/components/schemas/IssuePriority" }
@@ -2052,11 +2052,12 @@ paths:
             schema:
               type: object
               properties:
-                title: { type: string, minLength: 1, maxLength: 200 }
+                title: { type: string, minLength: 1, maxLength: 500 }
                 description: { type: string, maxLength: 20000 }
                 status: { $ref: "#/components/schemas/IssueStatus" }
                 priority: { $ref: "#/components/schemas/IssuePriority" }
                 assignee_id: { type: ["string", "null"], format: uuid }
+                agent_id: { type: ["string", "null"], format: uuid }
                 label_ids:
                   type: array
                   items: { type: string, format: uuid }
@@ -2562,13 +2563,109 @@ paths:
         "204": { description: "Claimed" }
         "404": { description: "No unclaimed installation with that id" }
 
+  /api/settings/providers:
+    get:
+      operationId: listGitProviders
+      summary: Status of configured non-GitHub git providers (GitLab, Bitbucket)
+      tags: [github]
+      responses:
+        "200":
+          description: Provider settings without secret tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items: { $ref: "#/components/schemas/GitProviderSetting" }
+
+  /api/settings/providers/{provider}:
+    put:
+      operationId: saveGitProvider
+      summary: Save or update encrypted GitLab or Bitbucket credentials
+      tags: [github]
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [gitlab, bitbucket] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GitProviderUpdateRequest" }
+      responses:
+        "200":
+          description: Updated provider setting
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider]
+                properties:
+                  provider: { $ref: "#/components/schemas/GitProviderSetting" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      operationId: deleteGitProvider
+      summary: Remove stored GitLab or Bitbucket credentials
+      tags: [github]
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [gitlab, bitbucket] }
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/settings/providers/{provider}/test:
+    post:
+      operationId: testGitProvider
+      summary: Test GitLab or Bitbucket connectivity with saved or supplied credentials
+      tags: [github]
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [gitlab, bitbucket] }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                base_url: { type: string }
+                token: { type: string }
+      responses:
+        "200":
+          description: Connection succeeded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, repos]
+                properties:
+                  ok: { type: boolean }
+                  repos: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { description: Upstream provider error }
+
   /api/workspaces/{workspaceId}/github/repos:
     get:
       operationId: listAvailableRepos
-      summary: Repositories reachable via the workspace's installations
+      summary: Repositories reachable via configured git providers
       tags: [github]
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
+        - name: provider
+          in: query
+          required: false
+          schema: { type: string, enum: [all, github, gitlab, bitbucket] }
       responses:
         "200": { description: "Installable repositories" }
 
@@ -2598,6 +2695,7 @@ paths:
               required: [installation_id, owner, name]
               properties:
                 installation_id: { type: integer, format: int64 }
+                provider: { $ref: "#/components/schemas/GitProvider" }
                 owner: { type: string }
                 name: { type: string }
                 default_branch: { type: string }
@@ -4465,6 +4563,28 @@ paths:
       responses:
         "200": { description: "Mention feed" }
 
+  /api/me/questions:
+    get:
+      operationId: myQuestions
+      summary: Agent questions (request_input) still waiting on the caller, longest wait first
+      description: >
+        A question leaves the list when the caller posts in its conversation
+        (a direct reply settles only that question) or the agent calls
+        resolve_input.
+      tags: [realtime]
+      responses:
+        "200":
+          description: "Open questions with their ready-made answers and the message each was asked about"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [questions]
+                properties:
+                  questions:
+                    type: array
+                    items: { $ref: "#/components/schemas/OpenQuestion" }
+
   /api/users/{userId}/profile:
     get:
       operationId: userProfile
@@ -4836,8 +4956,62 @@ components:
           type: object
           required: [name, kind]
           properties:
+            id: { type: string, format: uuid }
             name: { type: string }
             kind: { type: string, enum: [user, agent] }
+
+    GitProvider:
+      type: string
+      enum: [github, gitlab, bitbucket]
+
+    GitProviderSetting:
+      type: object
+      required: [provider, configured, enabled, source, base_url, has_token]
+      properties:
+        provider: { type: string, enum: [gitlab, bitbucket] }
+        configured: { type: boolean }
+        enabled: { type: boolean }
+        source: { type: string, enum: [db, env, none] }
+        base_url: { type: string }
+        has_token: { type: boolean }
+
+    GitProviderUpdateRequest:
+      type: object
+      properties:
+        base_url: { type: string }
+        token: { type: string }
+        enabled: { type: boolean }
+        clear_token: { type: boolean }
+
+    OpenQuestion:
+      type: object
+      required: [id, body, options, created_at, project_id, conversation_id, conversation_kind, agent]
+      properties:
+        id: { type: string, format: uuid }
+        body: { type: string }
+        options:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+        project_id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        conversation_kind: { type: string }
+        parent_message_id: { type: string, format: uuid }
+        parent_conversation_id: { type: string, format: uuid }
+        issue_id: { type: string, format: uuid }
+        agent:
+          type: object
+          required: [id, name, avatar_url]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            avatar_url: { type: ["string", "null"] }
+        context:
+          type: object
+          required: [author, body]
+          properties:
+            author: { type: string }
+            body: { type: string }
 
     Idea:
       type: object

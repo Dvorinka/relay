@@ -13,17 +13,21 @@ import {
 import type { ActivityIssue, Project } from "@relay/api-client";
 import { api } from "../lib/api";
 import { subscribe } from "../lib/events";
-import { FullPageSpinner, inputClass } from "../components/ui";
+import { ProjectTile } from "../components/glyphs";
 import {
-  ChevronDownIcon,
-  GitPullRequestIcon,
-  IssueIcon,
-  SearchIcon,
-} from "../components/icons";
+  Empty,
+  FullPageSpinner,
+  inputClass,
+  listClass,
+  PageHead,
+  SearchField,
+  Segmented,
+} from "../components/ui";
+import { ChevronDownIcon, GitPullRequestIcon } from "../components/icons";
 import { useProjects } from "../stores/projects";
 import { useSession } from "../stores/session";
 import { activeWorkspace } from "../stores/workspace";
-import { StatusDot } from "../features/issues/meta";
+import { statusDefs, StatusDot, statusLabel } from "../features/issues/meta";
 import { Calendar } from "../features/issues/Calendar";
 import { TimelineFeed } from "../features/issues/TimelineFeed";
 import { timeAgo } from "../lib/time";
@@ -85,12 +89,7 @@ function ProjectPicker(props: {
         onClick={() => setOpen(!open())}
         class={`${inputClass} !w-auto flex items-center gap-1.5 pr-6`}
       >
-        <Show when={selected()?.color}>
-          <span
-            class="h-2 w-2 shrink-0 rounded-full"
-            style={{ "background-color": selected()!.color! }}
-          />
-        </Show>
+        <Show when={selected()}>{(p) => <ProjectTile project={p()} size={18} />}</Show>
         <span class="max-w-40 truncate">
           {selected()?.name ?? "All projects"}
         </span>
@@ -104,7 +103,7 @@ function ProjectPicker(props: {
               type="search"
               value={q()}
               onInput={(e) => setQ(e.currentTarget.value)}
-              placeholder="Search projects…"
+              placeholder="Search projects"
               aria-label="Search projects"
               class={inputClass}
             />
@@ -116,8 +115,8 @@ function ProjectPicker(props: {
                 role="option"
                 aria-selected={props.value === ""}
                 onClick={() => pick("")}
-                class={`w-full px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-hover ${
-                  props.value === "" ? "font-medium text-accent" : ""
+                class={`w-full px-3 py-1.5 text-left text-base transition-colors hover:bg-hover ${
+                  props.value === "" ? "font-medium text-fg" : ""
                 }`}
               >
                 All projects
@@ -126,7 +125,7 @@ function ProjectPicker(props: {
             <For
               each={shown()}
               fallback={
-                <li class="px-3 py-2 text-[12px] text-muted">No matches</li>
+                <li class="px-3 py-2 text-sm text-muted">No matches</li>
               }
             >
               {(p) => (
@@ -136,18 +135,13 @@ function ProjectPicker(props: {
                     role="option"
                     aria-selected={props.value === p.id}
                     onClick={() => pick(p.id)}
-                    class={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-hover ${
-                      props.value === p.id ? "font-medium text-accent" : ""
+                    class={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-base transition-colors hover:bg-hover ${
+                      props.value === p.id ? "font-medium text-fg" : ""
                     }`}
                   >
-                    <span
-                      class="h-2 w-2 shrink-0 rounded-full"
-                      style={{
-                        "background-color": p.color ?? "var(--accent)",
-                      }}
-                    />
+                    <ProjectTile project={p} size={18} />
                     <span class="min-w-0 flex-1 truncate">{p.name}</span>
-                    <span class="shrink-0 font-mono text-[10px] text-muted">
+                    <span class="shrink-0 tabular-nums text-xs text-muted">
                       {p.key}
                     </span>
                   </button>
@@ -161,8 +155,8 @@ function ProjectPicker(props: {
   );
 }
 
-// Every open issue and GitHub-linked PR across the caller's projects — the
-// "Across projects" feed on Home unrolled into a full page. myActivity is
+// Every open issue and linked pull request across the caller's projects.
+// myActivity is
 // one aggregate call for the list; the calendar view fans out per project
 // so it can also show commits, reviews and repo events.
 export default function Overview() {
@@ -198,7 +192,7 @@ export default function Overview() {
   });
   onCleanup(unsub);
 
-  const items = (): ActivityIssue[] => {
+  const shown = (): ActivityIssue[] => {
     const a = activity();
     if (!a) return [];
     const q = query().trim().toLowerCase();
@@ -218,87 +212,39 @@ export default function Overview() {
     );
   };
 
-  const projectName = (id: string) =>
-    projects.projects()?.find((p) => p.id === id)?.name ?? id.slice(0, 8);
-  const projectColor = (id: string) =>
-    projects.projects()?.find((p) => p.id === id)?.color;
+  const project = (id: string) => projects.projects()?.find((p) => p.id === id);
+  const items = createMemo(shown);
 
   return (
     <div class="flex h-full flex-col">
-      <header class="shrink-0 border-b border-border px-6 py-4">
-        <h1 class="text-[15px] font-semibold tracking-tight">Overview</h1>
-        <p class="mt-0.5 text-[12px] text-muted">
-          Open issues and pull requests across all your projects
-        </p>
-      </header>
-      <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-6 py-2.5">
-        <div class="flex items-center gap-1 rounded-lg border border-border p-0.5">
-          <For
-            each={
-              [
-                ["list", "List"],
-                ["calendar", "Calendar"],
-                ["timeline", "Timeline"],
-              ] as const
-            }
-          >
-            {([v, label]) => (
-              <button
-                type="button"
-                onClick={() => pickView(v)}
-                class={`rounded-md px-2.5 py-1 text-[12px] transition-colors ${
-                  view() === v
-                    ? "bg-hover font-medium text-fg"
-                    : "text-muted hover:text-fg"
-                }`}
-              >
-                {label}
-              </button>
-            )}
-          </For>
-        </div>
-        <Show when={view() === "list"}>
-          <div class="relative w-56">
-          <SearchIcon class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
-            placeholder="Search title or key"
-            aria-label="Search issues and PRs"
-            class={`${inputClass} !pl-8`}
+      <div class="mx-auto w-full max-w-[1120px] shrink-0 px-4 pt-7 sm:px-11 sm:pt-10">
+        <PageHead title="Work" note="Everything open, in all of your projects.">
+          <Segmented
+            label="How to show it"
+            value={view()}
+            onChange={pickView}
+            options={[
+              { value: "list", label: "List" },
+              { value: "calendar", label: "Calendar" },
+              { value: "timeline", label: "Timeline" },
+            ]}
           />
-        </div>
-        <div class="flex items-center gap-1 rounded-lg border border-border p-0.5">
-          <For
-            each={
-              [
-                ["all", "All"],
-                ["issue", "Issues"],
-                ["pr", "PRs"],
-              ] as const
-            }
-          >
-            {([v, label]) => (
-              <button
-                type="button"
-                onClick={() => setKind(v)}
-                class={`rounded-md px-2.5 py-1 text-[12px] transition-colors ${
-                  kind() === v
-                    ? "bg-hover font-medium text-fg"
-                    : "text-muted hover:text-fg"
-                }`}
-              >
-                {label}
-              </button>
-            )}
-          </For>
-        </div>
-        <ProjectPicker
-          projects={wsProjects()}
-          value={proj()}
-          onChange={setProj}
-        />
+        </PageHead>
+        <Show when={view() === "list"}>
+          <div class="mb-5 flex flex-wrap items-center gap-2.5">
+            <SearchField label="Find by title or key" value={query()} onInput={setQuery} class="w-full sm:w-60" />
+            <Segmented
+              label="What to show"
+              value={kind()}
+              onChange={setKind}
+              options={[
+                { value: "all", label: "All" },
+                { value: "issue", label: "Issues", count: activity()?.open_issues.length },
+                { value: "pr", label: "Pull requests", count: activity()?.open_prs.length },
+              ]}
+            />
+            <ProjectPicker projects={wsProjects()} value={proj()} onChange={setProj} />
+          </div>
         </Show>
       </div>
       <Switch>
@@ -309,65 +255,47 @@ export default function Overview() {
           <TimelineFeed projects={wsProjects()} />
         </Match>
         <Match when={view() === "list"}>
-      <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
-        <Show
-          when={activity.state === "ready"}
-          fallback={
-            <div class="flex justify-center py-10">
-              <FullPageSpinner />
-            </div>
-          }
-        >
-          <ul class="divide-y divide-border overflow-hidden rounded-md border border-border">
-            <For
-              each={items()}
-              fallback={
-                <li class="px-4 py-10 text-center text-[13px] text-muted">
-                  Nothing open — all caught up.
-                </li>
-              }
-            >
-              {(i) => (
-                <li>
-                  <A
-                    href={`/app/p/${i.project_id}/i/${i.id}`}
-                    class="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-hover"
-                  >
-                    <Show
-                      when={i.github_kind === "pr"}
-                      fallback={
-                        <IssueIcon class="h-4 w-4 shrink-0 text-faint" />
-                      }
-                    >
-                      <GitPullRequestIcon class="h-4 w-4 shrink-0 text-faint" />
-                    </Show>
-                    <span class="shrink-0 font-mono text-[11px] text-muted">
-                      {i.key}
-                    </span>
-                    <span class="min-w-0 flex-1 truncate text-[13px]">
-                      {i.title}
-                    </span>
-                    <span
-                      class="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{
-                        "background-color":
-                          projectColor(i.project_id) ?? "var(--accent)",
-                      }}
-                    />
-                    <span class="w-28 shrink-0 truncate text-[12px] text-muted">
-                      {projectName(i.project_id)}
-                    </span>
-                    <StatusDot status={i.status} class="h-1.5 w-1.5 shrink-0" />
-                    <span class="w-14 shrink-0 text-right text-[11px] text-faint">
-                      {timeAgo(i.updated_at)}
-                    </span>
-                  </A>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-      </div>
+          <div class="mx-auto w-full max-w-[1120px] px-4 pb-16 sm:px-11">
+            <Show when={activity.state === "ready" || activity.latest} fallback={<div class="flex justify-center py-16"><FullPageSpinner /></div>}>
+              <Show
+                when={items().length > 0}
+                fallback={
+                  <Empty
+                    title={query() || proj() ? "Nothing matches" : "Nothing open"}
+                    note={query() || proj() ? undefined : "Open issues and pull requests from every project gather here."}
+                  />
+                }
+              >
+                <ul class={listClass}>
+                  <For each={items()}>
+                    {(i) => (
+                      <li>
+                        <A
+                          href={`/app/p/${i.project_id}/i/${i.id}`}
+                          class="flex items-center gap-3.5 px-4 py-3 transition-colors hover:bg-hover"
+                        >
+                          <Show when={project(i.project_id)} fallback={<span class="w-6" />}>
+                            {(p) => <ProjectTile project={p()} size={24} />}
+                          </Show>
+                          <span class="w-16 shrink-0 truncate text-sm tabular-nums text-muted max-sm:hidden">{i.key}</span>
+                          <Show when={i.github_kind === "pr"}>
+                            <GitPullRequestIcon class="h-4 w-4 shrink-0 text-good" />
+                          </Show>
+                          <span class="min-w-0 flex-1 truncate text-md font-medium">{i.title}</span>
+                          <span class="hidden w-28 shrink-0 truncate text-sm text-muted lg:block">{i.project_name}</span>
+                          <span class="flex shrink-0 items-center gap-1.5 text-sm text-muted sm:w-28">
+                            <StatusDot status={i.status} defs={statusDefs(project(i.project_id))} />
+                            <span class="truncate max-sm:sr-only">{statusLabel(i.status, statusDefs(project(i.project_id)))}</span>
+                          </span>
+                          <span class="w-16 shrink-0 text-right text-sm text-muted">{timeAgo(i.updated_at)}</span>
+                        </A>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </Show>
+          </div>
         </Match>
       </Switch>
     </div>

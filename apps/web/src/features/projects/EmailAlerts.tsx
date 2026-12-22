@@ -1,13 +1,11 @@
-// EmailAlerts — the channel's notify-by-email list. Every new message in
-// the channel mails these addresses; needs SMTP configured (Settings →
-// Email, or SMTP_* env on the server).
-import { createSignal, Show } from "solid-js";
-import { Dialog } from "@ark-ui/solid";
-import { Portal } from "solid-js/web";
+// EmailAlerts - the channel's notify-by-email list. Every new message in
+// the channel mails these addresses; needs SMTP configured (workspace
+// settings, or SMTP_* env on the server).
+import { createEffect, createSignal, untrack } from "solid-js";
 import type { Channel } from "@relay/api-client";
 import { api } from "../../lib/api";
-import { FormError, inputClass, SubmitButton } from "../../components/ui";
-import { XIcon } from "../../components/icons";
+import { Modal } from "../../components/Modal";
+import { Field, FormError, inputClass, secondaryButtonClass, SubmitButton } from "../../components/ui";
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
@@ -44,57 +42,41 @@ export function EmailAlerts(props: {
     }
   }
 
+  createEffect(() => {
+    if (!props.open) return;
+    setList(untrack(() => (props.channel()?.email_alerts ?? []).join(", ")));
+    setError(null);
+  });
+
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => {
-        if (d.open) {
-          setList((props.channel()?.email_alerts ?? []).join(", "));
-          setError(null);
-        }
-        props.onOpenChange(d.open);
-      }}
+      onClose={() => props.onOpenChange(false)}
+      title="Email alerts"
+      note={`Every new message in ${props.channel()?.name ?? "this channel"} is also emailed to these people.`}
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto p-4 pt-[10vh]">
-          <Dialog.Content class="w-full max-w-md rounded-md border border-border bg-surface p-5 shadow-lg outline-none">
-            <div class="flex items-start justify-between gap-3">
-              <div>
-                <Dialog.Title class="text-[14px] font-semibold">
-                  Email alerts
-                </Dialog.Title>
-                <Dialog.Description class="mt-1 text-[12px] text-muted">
-                  Every new message in #{props.channel()?.name} is emailed to
-                  these addresses (workspace owners/admins only). Requires
-                  SMTP — Settings → Email, or SMTP_* env on the server.
-                </Dialog.Description>
-              </div>
-              <Dialog.CloseTrigger class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg">
-                <XIcon class="h-4 w-4" />
-              </Dialog.CloseTrigger>
-            </div>
-            <form onSubmit={save} class="mt-4 space-y-3">
-              <textarea
-                value={list()}
-                onInput={(e) => setList(e.currentTarget.value)}
-                placeholder="support@example.com, oncall@example.com"
-                rows={3}
-                class={inputClass + " resize-none"}
-              />
-              <div class="flex items-center gap-2">
-                <SubmitButton pending={pending()}>Save</SubmitButton>
-                <FormError message={error()} />
-                <Show when={(props.channel()?.email_alerts?.length ?? 0) > 0}>
-                  <span class="text-[11.5px] text-faint">
-                    Clear the list to turn alerts off.
-                  </span>
-                </Show>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+      <form onSubmit={save} class="mt-4 flex flex-col gap-4">
+        <Field label="Email addresses">
+          <textarea
+            value={list()}
+            onInput={(e) => setList(e.currentTarget.value)}
+            placeholder="support@example.com, oncall@example.com"
+            rows={3}
+            class={`${inputClass} resize-y`}
+          />
+        </Field>
+        <p class="text-base text-muted">
+          Separate them with commas, or empty the box to turn alerts off. Relay can only send mail once an owner has
+          set up email in workspace settings.
+        </p>
+        <FormError message={error()} />
+        <div class="flex justify-end gap-2">
+          <button type="button" class={secondaryButtonClass} onClick={() => props.onOpenChange(false)}>
+            Cancel
+          </button>
+          <SubmitButton pending={pending()}>{pending() ? "Saving" : "Save"}</SubmitButton>
+        </div>
+      </form>
+    </Modal>
   );
 }

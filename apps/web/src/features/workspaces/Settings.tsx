@@ -10,26 +10,24 @@ import {
   onCleanup,
   onMount,
   Show,
-  type ParentProps,
 } from "solid-js";
 import {
   ColorField,
   Field,
   FormError,
-  ImageURLField,
+  PageHead,
+  Segmented,
   Spinner,
   SubmitButton,
   inputClass,
-  primaryButtonClass,
-  Tip,
+  listClass,
+  pageClass,
+  secondaryButtonClass,
 } from "../../components/ui";
+import { Face, ProjectTile } from "../../components/glyphs";
+import { iconButtonClass, PictureRow, SettingRow, SettingsCard, SettingsSection, SwitchRow } from "../../components/settings";
 import { Select } from "../../components/Select";
-import {
-  DownloadIcon,
-  MoonIcon,
-  SunIcon,
-  TrashIcon,
-} from "../../components/icons";
+import { TrashIcon } from "../../components/icons";
 import {
   activateConnection,
   connectionHue,
@@ -41,7 +39,7 @@ import { api } from "../../lib/api";
 import { browserAuth } from "../../lib/desktop";
 import { FREE_SERVER_URL } from "../../lib/servers";
 import { subscribe } from "../../lib/events";
-import { mediaURL, net } from "../../lib/net";
+import { net } from "../../lib/net";
 import {
   deliver,
   notifyCategory,
@@ -76,15 +74,17 @@ import {
   type SyncResult,
 } from "../../lib/sync";
 import { useSession } from "../../stores/session";
+import { activeWorkspace } from "../../stores/workspace";
 import {
   setChatStyle,
   setClockFormat,
-  toggleTheme,
+  setDensity,
+  setThemePref,
   useChatStyle,
   useClock,
+  useDensity,
   useTheme,
 } from "../../stores/theme";
-import AgentsSection from "../agents/AgentsSection";
 import GitHubAppSection from "../github/GitHubAppSection";
 import SmtpSection from "./SmtpSection";
 
@@ -94,15 +94,6 @@ function errorMessage(err: unknown, fallback: string): string {
     : err instanceof Error
       ? err.message
       : fallback;
-}
-
-function Section(props: ParentProps<{ title: string }>) {
-  return (
-    <section class="border-t border-border py-6 first:border-t-0 first:pt-0">
-      <h2 class="mb-4 text-[13px] font-semibold">{props.title}</h2>
-      {props.children}
-    </section>
-  );
 }
 
 function ChangePasswordForm() {
@@ -127,7 +118,7 @@ function ChangePasswordForm() {
     } catch (err) {
       setError(
         err instanceof ApiClientError && err.status === 401
-          ? "Current password is incorrect"
+          ? "The current password is not right."
           : errorMessage(err, "Could not update password"),
       );
     } finally {
@@ -137,6 +128,7 @@ function ChangePasswordForm() {
 
   return (
     <form onSubmit={onSubmit} class="flex max-w-sm flex-col gap-4">
+      <h3 class="text-md font-semibold">Change your password</h3>
       <Field label="Current password">
         <input
           type="password"
@@ -157,11 +149,11 @@ function ChangePasswordForm() {
       </Field>
       <FormError message={error()} />
       <Show when={done()}>
-        <p class="text-[13px] text-muted">Password updated.</p>
+        <p class="text-base text-good" role="status">Password changed.</p>
       </Show>
       <div>
         <SubmitButton pending={pending()}>
-          {pending() ? "Updating..." : "Change password"}
+          {pending() ? "Saving" : "Change password"}
         </SubmitButton>
       </div>
     </form>
@@ -175,7 +167,7 @@ function MemberList(props: { workspaceId: string; canInvite: boolean }) {
   );
   // Roster joins/role changes have no dedicated event yet, but agent
   // membership changes fan out as agent.changed — repaint on those and
-  // on reconnects. (AgentsSection, rendered below, listens itself.)
+  // on reconnects.
   const unsub = subscribe((e) => {
     if (e.type === "agent.changed" || e.type === "stream.resync") refetch();
   });
@@ -200,8 +192,8 @@ function MemberList(props: { workspaceId: string; canInvite: boolean }) {
     } catch (err) {
       setInviteError(
         err instanceof ApiClientError && err.status === 404
-          ? "No account exists for that email"
-          : errorMessage(err, "Invite failed"),
+          ? "Nobody has an account with that email yet. Ask them to sign up first."
+          : errorMessage(err, "That person was not added. Try again."),
       );
     } finally {
       setPending(false);
@@ -210,40 +202,39 @@ function MemberList(props: { workspaceId: string; canInvite: boolean }) {
 
   return (
     <div class="flex flex-col gap-4">
-      <ul class="divide-y divide-border rounded-md border border-border">
+      <ul class={listClass}>
         <For
           each={members()}
           fallback={
-            <li class="px-3 py-2.5 text-[13px] text-muted">
+            <li class="px-4 py-3 text-base text-muted">
               {members.state === "errored"
-                ? "Could not load members"
-                : "Loading members..."}
+                ? "The member list did not load. Reload the page to try again."
+                : "Loading members"}
             </li>
           }
         >
           {(m) => (
-            <li class="flex items-center gap-3 px-3 py-2.5">
+            <li class="flex items-center gap-3.5 px-4 py-3">
+              <Face name={m.user.name} avatar={m.user.avatar_url} size={34} />
               <div class="min-w-0 flex-1">
-                <p class="truncate text-[13px] font-medium">{m.user.name}</p>
-                <p class="truncate text-[13px] text-muted">{m.user.email}</p>
+                <p class="truncate text-md font-medium">{m.user.name}</p>
+                <p class="truncate text-base text-muted">{m.user.email}</p>
               </div>
-              <span class="rounded border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted">
-                {m.role}
-              </span>
+              <span class="shrink-0 text-base text-muted">{roleLabel(m.role)}</span>
             </li>
           )}
         </For>
       </ul>
 
       <Show when={props.canInvite}>
-        <form onSubmit={onInvite} class="flex max-w-sm flex-col gap-3">
-          <div class="flex gap-2">
+        <form onSubmit={onInvite} class="flex flex-col gap-2">
+          <div class="flex max-w-lg flex-wrap gap-2 sm:flex-nowrap">
             <input
               type="email"
               name="email"
               required
               placeholder="teammate@example.com"
-              aria-label="Invite email"
+              aria-label="Email of the person to add"
               class={inputClass}
             />
             <input type="hidden" name="role" value={inviteRole()} />
@@ -252,17 +243,13 @@ function MemberList(props: { workspaceId: string; canInvite: boolean }) {
               onChange={setInviteRole}
               ariaLabel="Role"
               options={[
-                { value: "member", label: "member" },
-                { value: "admin", label: "admin" },
+                { value: "member", label: "Member" },
+                { value: "admin", label: "Admin" },
               ]}
             />
+            <SubmitButton pending={pending()}>{pending() ? "Adding" : "Add"}</SubmitButton>
           </div>
           <FormError message={inviteError()} />
-          <div>
-            <SubmitButton pending={pending()}>
-              {pending() ? "Adding..." : "Add member"}
-            </SubmitButton>
-          </div>
         </form>
       </Show>
     </div>
@@ -297,7 +284,7 @@ function NewWorkspaceForm(props: { onCreated: () => void }) {
       <Field label="Workspace name">
         <input type="text" name="name" required class={inputClass} />
       </Field>
-      <Field label="Slug (optional)">
+      <Field label="Address name (optional, lowercase letters and dashes)">
         <input
           type="text"
           name="slug"
@@ -308,7 +295,7 @@ function NewWorkspaceForm(props: { onCreated: () => void }) {
       <FormError message={error()} />
       <div>
         <SubmitButton pending={pending()}>
-          {pending() ? "Creating..." : "Create workspace"}
+          {pending() ? "Creating" : "Create workspace"}
         </SubmitButton>
       </div>
     </form>
@@ -331,237 +318,115 @@ function DesktopSection() {
       await fn();
       refetchFn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "could not update");
+      setError(e instanceof Error ? e.message : "That setting did not change. Try again.");
     } finally {
       setBusy(false);
     }
   }
 
-  const checkCls = "h-3.5 w-3.5 accent-accent";
-  const labelCls =
-    "flex w-fit cursor-pointer items-center gap-2 text-[12.5px] text-muted transition-colors hover:text-fg";
-
   return (
-    <div class="flex flex-col gap-3">
+    <>
       <Show
-        when={
-          state.state === "ready" &&
-          bg.state === "ready" &&
-          win.state === "ready"
-        }
-        fallback={<Spinner class="h-3.5 w-3.5" />}
+        when={state.state === "ready" && bg.state === "ready" && win.state === "ready"}
+        fallback={<Spinner />}
       >
-        <div>
-          <label class={labelCls}>
-            <input
-              type="checkbox"
-              checked={state()!.enabled}
+        <SettingsCard>
+          <SwitchRow
+            title="Open Relay when I sign in"
+            on={state()!.enabled}
+            disabled={busy()}
+            onChange={(on) => void run(() => desktopSetAutostart(on), refetch)}
+          />
+          <SwitchRow
+            title="Keep running after I close the window"
+            note="Alerts still arrive. Open it again from the tray icon."
+            on={bg()!.enabled}
+            disabled={busy()}
+            onChange={(on) => void run(() => desktopSetBackground(on), refetchBg)}
+          />
+          <Show when={win()}>
+            <SwitchRow
+              title="Fill the whole screen"
+              note="Remembered the next time it opens."
+              on={win()!.fullscreen}
               disabled={busy()}
-              onChange={(e) =>
-                void run(
-                  () => desktopSetAutostart(e.currentTarget.checked),
-                  refetch,
-                )
-              }
-              class={checkCls}
+              onChange={(on) => void run(() => desktopSetWindowMode({ fullscreen: on }), refetchWin)}
             />
-            Launch Relay when you sign in
-          </label>
-          <p class="mt-0.5 text-[11.5px] text-faint">
-            Starts the desktop app automatically on system startup.
-          </p>
-        </div>
-        <div>
-          <label class={labelCls}>
-            <input
-              type="checkbox"
-              checked={bg()!.enabled}
+            <SwitchRow
+              title="Stay above other windows"
+              on={win()!.always_on_top}
               disabled={busy()}
-              onChange={(e) =>
-                void run(
-                  () => desktopSetBackground(e.currentTarget.checked),
-                  refetchBg,
-                )
-              }
-              class={checkCls}
+              onChange={(on) => void run(() => desktopSetWindowMode({ alwaysOnTop: on }), refetchWin)}
             />
-            Keep running in the background
-          </label>
-          <p class="mt-0.5 text-[11.5px] text-faint">
-            Closing the window keeps Relay connected — @mention alerts still
-            arrive as system notifications. The window returns from the system
-            tray icon (in the hidden-icons overflow) or by relaunching the app.
-          </p>
-        </div>
-        <Show when={win()}>
-          <div>
-            <label class={labelCls}>
-              <input
-                type="checkbox"
-                checked={win()!.fullscreen}
-                disabled={busy()}
-                onChange={(e) =>
-                  void run(
-                    () => desktopSetWindowMode({
-                      fullscreen: e.currentTarget.checked,
-                    }),
-                    refetchWin,
-                  )
-                }
-                class={checkCls}
-              />
-              Fullscreen / kiosk mode
-            </label>
-            <p class="mt-0.5 text-[11.5px] text-faint">
-              Uses the full screen and restores on launch. Pair it with always-on-top
-              for a kiosk-style display.
-            </p>
-          </div>
-          <div>
-            <label class={labelCls}>
-              <input
-                type="checkbox"
-                checked={win()!.always_on_top}
-                disabled={busy()}
-                onChange={(e) =>
-                  void run(
-                    () => desktopSetWindowMode({
-                      alwaysOnTop: e.currentTarget.checked,
-                    }),
-                    refetchWin,
-                  )
-                }
-                class={checkCls}
-              />
-              Always on top
-            </label>
-            <p class="mt-0.5 text-[11.5px] text-faint">
-              Keeps Relay above other windows and restores on launch.
-            </p>
-          </div>
-        </Show>
+          </Show>
+        </SettingsCard>
         <Show when={bg()!.enabled}>
           <div>
-            <button
-              type="button"
-              onClick={() => desktopQuit()}
-              class="h-8 rounded-md border border-border bg-surface px-3 text-[12.5px] text-muted transition-colors hover:bg-hover hover:text-fg"
-            >
+            <button type="button" onClick={() => desktopQuit()} class={secondaryButtonClass}>
               Quit Relay
             </button>
-            <p class="mt-0.5 text-[11.5px] text-faint">
-              Exits the app entirely — closing the window only hides it while
-              background mode is on.
-            </p>
           </div>
         </Show>
       </Show>
       <FormError message={error()} />
-    </div>
+    </>
   );
 }
 
-// Theme toggle + chat layout — the accent is the fixed brand cyan.
 function AppearanceSection() {
-  const { theme } = useTheme();
+  const { themePref } = useTheme();
+  const { density } = useDensity();
   const { chatStyle } = useChatStyle();
   const { clockFormat } = useClock();
-  const seg = (active: boolean) =>
-    `rounded-md px-2.5 py-1 text-[12.5px] transition-colors ${
-      active
-        ? "bg-accent-soft font-medium text-accent-ink"
-        : "text-muted hover:text-fg"
-    }`;
   return (
-    <div class="flex flex-col gap-4">
-      <div class="flex items-center gap-2">
-        <span class="w-20 text-[12px] text-muted">Theme</span>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          class="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[12.5px] transition-colors hover:bg-hover"
-        >
-          <Show
-            when={theme() === "dark"}
-            fallback={<SunIcon class="h-3.5 w-3.5" />}
-          >
-            <MoonIcon class="h-3.5 w-3.5" />
-          </Show>
-          {theme() === "dark" ? "Dark" : "Light"}
-        </button>
-      </div>
-      <div class="flex items-center gap-2">
-        <span class="w-20 text-[12px] text-muted">Chat layout</span>
-        <div
-          class="flex gap-0.5 rounded-lg border border-border bg-surface p-0.5"
-          role="group"
-          aria-label="Chat layout"
-        >
-          <button
-            type="button"
-            onClick={() => setChatStyle("grouped")}
-            class={seg(chatStyle() === "grouped")}
-            aria-pressed={chatStyle() === "grouped"}
-          >
-            Left aligned
-          </button>
-          <button
-            type="button"
-            onClick={() => setChatStyle("bubbles")}
-            class={seg(chatStyle() === "bubbles")}
-            aria-pressed={chatStyle() === "bubbles"}
-          >
-            Two-sided
-          </button>
-        </div>
-      </div>
-      <div class="flex items-center gap-2">
-        <span class="w-20 text-[12px] text-muted">Clock</span>
-        <div
-          class="flex gap-0.5 rounded-lg border border-border bg-surface p-0.5"
-          role="group"
-          aria-label="Clock format"
-        >
-          <button
-            type="button"
-            onClick={() => setClockFormat("system")}
-            class={seg(clockFormat() === "system")}
-            aria-pressed={clockFormat() === "system"}
-          >
-            System
-          </button>
-          <button
-            type="button"
-            onClick={() => setClockFormat("12")}
-            class={seg(clockFormat() === "12")}
-            aria-pressed={clockFormat() === "12"}
-          >
-            12-hour
-          </button>
-          <button
-            type="button"
-            onClick={() => setClockFormat("24")}
-            class={seg(clockFormat() === "24")}
-            aria-pressed={clockFormat() === "24"}
-          >
-            24-hour
-          </button>
-        </div>
-      </div>
-      <div class="flex items-center gap-2">
-        <span class="w-20 text-[12px] text-muted">Accent</span>
-        <span class="flex items-center gap-1.5">
-          <span
-            class="h-5 w-5 rounded-full"
-            style={{ "background-color": "#06b6d4" }}
-          />
-          <code class="rounded border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted">
-            #06B6D4
-          </code>
-          <span class="text-[11px] text-muted/70">brand</span>
-        </span>
-      </div>
-    </div>
+    <SettingsCard>
+      <SettingRow title="Theme" note="Cyan always means your turn in every theme.">
+        <Segmented
+          label="Theme"
+          value={themePref()}
+          onChange={setThemePref}
+          options={[
+            { value: "system", label: "System" },
+            { value: "light", label: "Light" },
+            { value: "dark", label: "Dark" },
+          ]}
+        />
+      </SettingRow>
+      <SettingRow title="Spacing" note="Compact fits more rows on screen.">
+        <Segmented
+          label="Spacing"
+          value={density()}
+          onChange={setDensity}
+          options={[
+            { value: "comfortable", label: "Comfortable" },
+            { value: "compact", label: "Compact" },
+          ]}
+        />
+      </SettingRow>
+      <SettingRow title="Messages" note="Two sides puts your own on the right.">
+        <Segmented
+          label="Messages"
+          value={chatStyle()}
+          onChange={setChatStyle}
+          options={[
+            { value: "grouped", label: "One side" },
+            { value: "bubbles", label: "Two sides" },
+          ]}
+        />
+      </SettingRow>
+      <SettingRow title="Clock">
+        <Segmented
+          label="Clock"
+          value={clockFormat()}
+          onChange={setClockFormat}
+          options={[
+            { value: "system", label: "As on this device" },
+            { value: "12", label: "12 hours" },
+            { value: "24", label: "24 hours" },
+          ]}
+        />
+      </SettingRow>
+    </SettingsCard>
   );
 }
 
@@ -602,24 +467,25 @@ function DigestRow() {
   }
   return (
     <Show when={on() !== null}>
-      <div class="flex items-center gap-3 border-t border-border/60 pt-3">
-        <button
-          type="button"
-          onClick={() => void toggleDigest()}
-          disabled={busy()}
-          class="h-8 rounded-md border border-border bg-surface px-3 text-[12.5px] transition-colors hover:bg-hover disabled:opacity-50"
-        >
-          {on() ? "Disable digest" : "Enable digest"}
-        </button>
-        <span class="text-[12px] text-muted">
-          {on()
-            ? "Digest on — push batches into one summary every ~30 min"
-            : "Digest mode — batch push alerts into a periodic summary"}
-        </span>
-      </div>
+      <SwitchRow
+        title="Bundle them"
+        note="One summary about every half hour instead of an alert for each message."
+        on={on() === true}
+        disabled={busy()}
+        onChange={() => void toggleDigest()}
+      />
     </Show>
   );
 }
+
+const CATEGORIES: [NotifyCategory, string][] = [
+  ["mentions", "Someone mentions you"],
+  ["replies", "Replies to your messages"],
+  ["messages", "Every new message"],
+  ["agents", "What agents are doing"],
+  ["todos", "Changes to to do lists"],
+  ["reviews", "An agent asks for a review"],
+];
 
 function NotificationsSection() {
   const supported = () =>
@@ -665,12 +531,12 @@ function NotificationsSection() {
       const perm = await Notification.requestPermission();
       setPermission(perm);
       if (perm !== "granted") {
-        setError("Notification permission was not granted");
+        setError("Your browser did not allow notifications.");
         return;
       }
       const vapid = await api.pushVapid();
       if (!vapid.enabled || !vapid.public_key) {
-        setError("This server has no push keys configured");
+        setError("This server is not set up to send these.");
         return;
       }
       setEphemeral(vapid.ephemeral === true);
@@ -707,7 +573,7 @@ function NotificationsSection() {
       if (!fg()) {
         const ok = await requestNotifyPermission();
         if (!ok) {
-          setFgError("Notification permission was not granted");
+          setFgError("Your browser did not allow notifications.");
           return;
         }
         setNotifyEnabled(true);
@@ -723,114 +589,70 @@ function NotificationsSection() {
   }
 
   return (
-    <div class="flex flex-col gap-4">
-      <div class="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={() => void toggleFg()}
+    <>
+      <SettingsCard>
+        <SwitchRow
+          title="While Relay is open"
+          on={fg()}
           disabled={fgBusy()}
-          class="h-8 rounded-md border border-border bg-surface px-3 text-[12.5px] transition-colors hover:bg-hover disabled:opacity-50"
-        >
-          {fg() ? "Disable notifications" : "Enable notifications"}
-        </button>
-        <span class="text-[12px] text-muted">
-          {fg()
-            ? "On — @mentions and replies alert while the app is running"
-            : "@mentions and replies, while the app is running"}
-        </span>
-      </div>
-      <Show when={fg()}>
-        <div class="grid gap-1.5 rounded-md border border-border/60 p-3">
-          <p class="text-[11px] font-medium uppercase tracking-wide text-faint">
-            Notify me about
-          </p>
-          <For
-            each={
-              [
-                ["mentions", "@mentions — someone needs you specifically"],
-                ["replies", "Replies to your messages"],
-                ["messages", "All new messages in channels"],
-                ["agents", "Agent status updates (progress goes to threads silently)"],
-                ["todos", "Todo list changes"],
-                ["reviews", "Review requests from agents"],
-              ] as [NotifyCategory, string][]
+          onChange={() => void toggleFg()}
+        />
+        {/* Web push needs a service worker, which the desktop shell has not:
+            there, keeping it in the background does the same job. */}
+        <Show when={supported() && !isDesktop()}>
+          <SwitchRow
+            title="When Relay is closed"
+            note={
+              permission() === "denied"
+                ? "Your browser blocks these. Allow notifications for this site first."
+                : ephemeral() && subscribed()
+                  ? "This server forgets them when it restarts. Turn this off and on again after that."
+                  : "Sent to this browser on this device."
             }
-          >
-            {([cat, label]) => (
-              <label class="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted transition-colors hover:text-fg">
-                <input
-                  type="checkbox"
-                  checked={notifyCategory(cat)}
-                  onChange={(e) =>
-                    setNotifyCategory(cat, e.currentTarget.checked)
-                  }
-                  class="h-3.5 w-3.5 accent-accent"
-                />
-                {label}
-              </label>
-            )}
-          </For>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <span class="mr-1 text-[11px] font-medium uppercase tracking-wide text-faint">
-            Sound
-          </span>
-          <For each={SOUNDS}>
-            {(s) => (
-              <Tip text={s.hint} side="top">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNotifySound(s.id);
-                    setSound(s.id);
-                    playSound(s.id);
-                  }}
-                  class={`rounded-full border px-2.5 py-1 text-[11.5px] transition-colors ${
-                    sound() === s.id
-                      ? "border-accent/60 bg-accent-soft text-accent-ink"
-                      : "border-border text-muted hover:bg-hover hover:text-fg"
-                  }`}
-                >
-                  {s.label}
-                </button>
-              </Tip>
-            )}
-          </For>
-        </div>
-      </Show>
-      <FormError message={fgError()} />
-      {/* Web push needs a service worker + push service — absent in the
-          desktop webview. There, "Keep running in the background" (Settings →
-          Desktop) plays the same role: toasts arrive while the app runs
-          hidden. */}
-      <DigestRow />
-      <Show when={supported() && !isDesktop()}>
-        <div class="flex items-center gap-3 border-t border-border/60 pt-3">
-          <button
-            type="button"
-            onClick={() => void toggle()}
+            on={subscribed()}
             disabled={busy() || permission() === "unsupported"}
-            class="h-8 rounded-md border border-border bg-surface px-3 text-[12.5px] transition-colors hover:bg-hover disabled:opacity-50"
-          >
-            {subscribed() ? "Disable push" : "Enable push"}
-          </button>
-          <span class="text-[12px] text-muted">
-            {subscribed()
-              ? "Push on — reaches this browser even when closed"
-              : permission() === "denied"
-                ? "Blocked by the browser — allow notifications in site settings"
-                : "Background push — alerts when the app is closed"}
-          </span>
-        </div>
-        <Show when={ephemeral() && subscribed()}>
-          <p class="text-[11px] text-amber-600 dark:text-amber-400">
-            Server uses ephemeral push keys — notifications stop after a
-            server restart until you toggle this off and on.
-          </p>
+            onChange={() => void toggle()}
+          />
         </Show>
+        <DigestRow />
+      </SettingsCard>
+      <FormError message={fgError() ?? error()} />
+      <Show when={fg()}>
+        <div>
+          <h3 class="mb-2 text-md font-semibold">What to alert you about</h3>
+          <SettingsCard>
+            <For each={CATEGORIES}>
+              {([cat, label]) => {
+                const [on, setOn] = createSignal(notifyCategory(cat));
+                return (
+                  <SwitchRow
+                    title={label}
+                    on={on()}
+                    onChange={(v) => {
+                      setNotifyCategory(cat, v);
+                      setOn(v);
+                    }}
+                  />
+                );
+              }}
+            </For>
+          </SettingsCard>
+        </div>
+        <div>
+          <h3 class="mb-2 text-md font-semibold">Sound</h3>
+          <Segmented
+            label="Sound"
+            value={sound()}
+            onChange={(id) => {
+              setNotifySound(id);
+              setSound(id);
+              playSound(id);
+            }}
+            options={SOUNDS.map((s) => ({ value: s.id, label: s.label }))}
+          />
+        </div>
       </Show>
-      <FormError message={error()} />
-    </div>
+    </>
   );
 }
 
@@ -857,29 +679,19 @@ function NameColorRow() {
   }
 
   return (
-    <div class="mt-4 flex items-center gap-2">
-      <span class="w-20 text-[12px] text-muted">Name color</span>
+    <SettingRow title="Name colour" note={error() ?? "How your name looks in chat."}>
+      <Show when={value()}>
+        <button type="button" disabled={busy()} onClick={() => void save("")} class="link text-base">
+          Use the default
+        </button>
+      </Show>
       <ColorField
         value={value() || "#3b82f6"}
         disabled={busy()}
-        label="Chat name color"
+        label="Name colour"
         onPick={(hex) => void save(hex)}
       />
-      <span class="font-mono text-[11.5px] text-muted">
-        {value() || "palette default"}
-      </span>
-      <Show when={value()}>
-        <button
-          type="button"
-          disabled={busy()}
-          onClick={() => void save("")}
-          class="text-[12px] text-muted underline-offset-2 hover:text-fg hover:underline"
-        >
-          Clear
-        </button>
-      </Show>
-      <FormError message={error()} />
-    </div>
+    </SettingRow>
   );
 }
 
@@ -906,8 +718,7 @@ function GitHubLoginRow() {
   }
 
   return (
-    <div class="mt-4 flex items-center gap-2">
-      <span class="w-20 text-[12px] text-muted">GitHub</span>
+    <SettingRow title="GitHub username" note={error() ?? "Lets the issue and pull request pages show what is yours."}>
       <input
         value={value()}
         onInput={(e) => setValue(e.currentTarget.value)}
@@ -915,21 +726,18 @@ function GitHubLoginRow() {
           if (e.key === "Enter") void save();
         }}
         disabled={busy()}
-        placeholder="github username"
-        class={`${inputClass} w-44`}
+        aria-label="GitHub username"
+        class={`${inputClass} !w-44`}
       />
       <button
         type="button"
-        disabled={
-          busy() || value().trim() === (session.user()?.github_login ?? "")
-        }
+        disabled={busy() || value().trim() === (session.user()?.github_login ?? "")}
         onClick={() => void save()}
-        class="text-[12px] text-accent underline-offset-2 hover:underline disabled:opacity-50"
+        class={secondaryButtonClass}
       >
         Save
       </button>
-      <FormError message={error()} />
-    </div>
+    </SettingRow>
   );
 }
 
@@ -964,13 +772,13 @@ function ConnectionSection() {
 
   const mode = () =>
     net.isLocal()
-      ? "This device (local)"
+      ? "This device only"
       : net.serverUrl() || window.location.origin;
 
   const syncSummary = (r: SyncResult) =>
-    `Synced ${r.projects} project(s), ${r.messages} message(s), ${r.issues} issue(s), ${r.todos} todo(s), ${r.briefs} brief(s).` +
+    `Copied: projects ${r.projects}, messages ${r.messages}, issues ${r.issues}, to dos ${r.todos}, briefs ${r.briefs}.` +
     (r.skipped_files
-      ? ` ${r.skipped_files} file(s) skipped — the server doesn't store attachments.`
+      ? ` Files left out: ${r.skipped_files}. That server does not keep attachments.`
       : "");
 
   // Any button inside the merged connect form reaches the shared fields.
@@ -994,7 +802,7 @@ function ConnectionSection() {
         String(data.get("password") ?? ""),
         setStep,
       );
-      setResult(`${syncSummary(r)} Local data is unchanged.`);
+      setResult(`${syncSummary(r)} The copy on this device is unchanged.`);
     } catch (err) {
       setError(errorMessage(err, "Sync failed"));
     } finally {
@@ -1081,7 +889,6 @@ function ConnectionSection() {
       });
       if (!res.token) throw new Error("server did not return a token");
       rememberConnection(url, res.token);
-      (e.currentTarget as HTMLFormElement).reset();
       setAdding(false);
     } catch (err) {
       setError(errorMessage(err, "Could not reach or sign in"));
@@ -1090,555 +897,355 @@ function ConnectionSection() {
     }
   }
 
+  const others = () => connections().filter((c) => c.url !== net.serverUrl());
+
   return (
-    <div class="flex flex-col gap-4">
-      <div class="flex items-center gap-3 rounded-md border border-border bg-surface px-3 py-2.5">
-        <span
-          class={`h-2 w-2 rounded-full ${net.isLocal() ? "bg-amber-500" : "bg-emerald-500"}`}
-        />
-        <div class="min-w-0 flex-1">
-          <p class="text-[13px] font-medium">{mode()}</p>
-          <p class="text-[12px] text-muted">
-            {net.isLocal()
-              ? "Everything is stored on this device. Nothing is shared."
-              : "Connected — syncs across devices signed in here."}
-          </p>
-        </div>
-        <Show when={!net.isLocal() && altPaths()}>
-          <button
-            type="button"
-            class="rounded-md border border-border px-2.5 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg"
-            onClick={() => setSwitching((v) => !v)}
-          >
-            Different server
-          </button>
-          <button
-            type="button"
-            class="rounded-md border border-border px-2.5 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg"
-            onClick={async () => {
-              await session.enterLocal();
-            }}
-          >
-            Work locally
-          </button>
-        </Show>
-      </div>
+    <>
+      <SettingsCard>
+        <SettingRow
+          title={
+            <span class="flex items-center gap-2.5">
+              <span class={`h-2 w-2 shrink-0 rounded-full ${net.isLocal() ? "bg-warn" : "bg-good"}`} aria-hidden="true" />
+              <span class="min-w-0 truncate">{mode()}</span>
+            </span>
+          }
+          note={
+            net.isLocal()
+              ? "Everything is stored here. Nothing is shared."
+              : "Connected. The same on every device you sign in on."
+          }
+        >
+          <Show when={!net.isLocal() && altPaths()}>
+            <button type="button" class={secondaryButtonClass} onClick={() => void session.enterLocal()}>
+              Work on this device only
+            </button>
+            <button type="button" class={secondaryButtonClass} onClick={() => setSwitching((v) => !v)}>
+              {switching() ? "Cancel" : "Move to another server"}
+            </button>
+          </Show>
+        </SettingRow>
+        <For each={net.isLocal() ? [] : others()}>
+          {(c) => (
+            <SettingRow
+              title={
+                <span class="flex items-center gap-2.5">
+                  <span
+                    class="h-2 w-2 shrink-0 rounded-full"
+                    aria-hidden="true"
+                    style={{ "background-color": `hsl(${connectionHue(c.url)} 65% 45%)` }}
+                  />
+                  <span class="min-w-0 truncate">{c.label}</span>
+                </span>
+              }
+              note={c.url}
+            >
+              <button type="button" onClick={() => activateConnection(c, "/app")} class={secondaryButtonClass}>
+                Switch
+              </button>
+              <button
+                type="button"
+                aria-label={`Forget ${c.label}`}
+                title="Forget this server"
+                onClick={() => forgetConnection(c.id)}
+                class={iconButtonClass}
+              >
+                <TrashIcon class="h-4 w-4" />
+              </button>
+            </SettingRow>
+          )}
+        </For>
+      </SettingsCard>
 
       <Show when={!net.isLocal() && switching()}>
-        <form onSubmit={onConnect} class="flex max-w-sm flex-col gap-3 border-t border-border pt-4">
-          <p class="text-[12.5px] text-muted">
-            Sign in on a different Relay server — you'll leave this one.
-          </p>
-          <div>
-            <button
-              type="button"
-              class="rounded-md border border-border px-2.5 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg"
-              onClick={(e) => {
-                const form = (e.currentTarget as HTMLButtonElement).closest("form");
-                const input = form?.elements.namedItem("server_url");
-                if (input instanceof HTMLInputElement) {
-                  input.value = FREE_SERVER_URL;
-                  input.focus();
-                }
-              }}
-            >
-              Use the free hosted server
-            </button>
-            <p class="mt-1 text-[12px] text-muted">
-              Shared free instance — messages sync, file attachments aren't
-              stored. For the full thing, self-host.
-            </p>
-          </div>
-          <input
-            type="url"
-            name="server_url"
-            required
-            placeholder="https://relay.example.com"
-            aria-label="Server URL"
-            class={inputClass}
-          />
-          <input
-            type="email"
-            name="email"
-            required
-            autocomplete="email"
-            placeholder="you@example.com"
-            aria-label="Account email"
-            class={inputClass}
-          />
-          <input
-            type="password"
-            name="password"
-            required
-            autocomplete="current-password"
-            placeholder="Password"
-            aria-label="Account password"
-            class={inputClass}
+        <form onSubmit={onConnect} class="flex max-w-sm flex-col gap-4">
+          <ServerFields
+            title="Move to another server"
+            note="You sign in there and leave this one."
+            free
           />
           <div>
-            <SubmitButton pending={connectPending()}>
-              {connectPending() ? "Connecting..." : "Connect & sign in"}
-            </SubmitButton>
+            <SubmitButton pending={connectPending()}>{connectPending() ? "Signing in" : "Sign in"}</SubmitButton>
           </div>
         </form>
       </Show>
 
       <Show when={net.isLocal()}>
-        <form onSubmit={onConnect} class="flex max-w-sm flex-col gap-3">
-          <p class="text-[12.5px] text-muted">
-            Connect to a Relay server — you'll sign in there and leave local
-            mode. Tick "copy data" to bring this device's workspace with you;
-            it stays here either way.
-          </p>
-          <input
-            type="url"
-            name="server_url"
-            required
-            placeholder="https://relay.example.com"
-            aria-label="Server URL"
-            value={remembered()}
-            class={inputClass}
+        <form onSubmit={onConnect} class="flex max-w-sm flex-col gap-4">
+          <ServerFields
+            title="Connect to a server"
+            note="Your work then syncs between devices. What is on this device stays here either way."
+            url={remembered()}
+            free
           />
-          <input
-            type="email"
-            name="email"
-            required
-            autocomplete="email"
-            placeholder="you@example.com"
-            aria-label="Account email"
-            class={inputClass}
-          />
-          <input
-            type="password"
-            name="password"
-            required
-            autocomplete="current-password"
-            placeholder="Password"
-            aria-label="Account password"
-            class={inputClass}
-          />
-          <label class="flex items-center gap-2 text-[12.5px] text-muted">
-            <input type="checkbox" name="copy" checked />
-            Copy this device's data to the server
+          <label class="flex items-center gap-2.5 text-base">
+            <input type="checkbox" name="copy" checked class="h-4 w-4 accent-fg" />
+            Take the work on this device along
           </label>
           <Show when={step()}>
-            <p class="text-[12px] text-muted">{step()}…</p>
+            <p class="text-base text-muted" role="status">{step()}</p>
           </Show>
-          <div class="flex items-center gap-3">
-            <SubmitButton pending={connectPending()}>
-              {connectPending() ? "Connecting..." : "Connect & sign in"}
-            </SubmitButton>
+          <div class="flex flex-wrap items-center gap-2">
+            <SubmitButton pending={connectPending()}>{connectPending() ? "Signing in" : "Sign in"}</SubmitButton>
             <button
               type="button"
               onClick={onSyncOnly}
               disabled={syncPending() || connectPending() || browserPending()}
-              class="text-[12px] text-muted underline-offset-2 hover:text-fg hover:underline disabled:opacity-60"
+              class={secondaryButtonClass}
             >
-              {syncPending() ? "Syncing..." : "Copy data without connecting"}
+              {syncPending() ? "Copying" : "Only copy my work there"}
             </button>
           </div>
           <Show when={isDesktop()}>
-            <div class="border-t border-border pt-3">
-              <Show
-                when={!browserPending()}
-                fallback={
-                  <div class="flex items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2.5">
-                    <Spinner class="h-3.5 w-3.5" />
-                    <p class="flex-1 text-[12.5px] text-muted">
-                      Waiting for approval in your browser…
-                    </p>
-                    <button
-                      type="button"
-                      class="text-[12px] text-muted underline-offset-2 hover:text-fg hover:underline"
-                      onClick={stopBrowserAuth}
-                    >
-                      cancel
-                    </button>
-                  </div>
-                }
+            <Show
+              when={!browserPending()}
+              fallback={
+                <div class="flex h-12 items-center gap-3 rounded-lg bg-sunken px-4">
+                  <Spinner class="h-3.5 w-3.5" />
+                  <p class="flex-1 text-base">Approve this in your browser</p>
+                  <button type="button" class="link text-base font-semibold" onClick={stopBrowserAuth}>
+                    Cancel
+                  </button>
+                </div>
+              }
+            >
+              <button
+                type="button"
+                onClick={onBrowserAuth}
+                disabled={syncPending() || connectPending()}
+                class={secondaryButtonClass}
               >
-                <button
-                  type="button"
-                  onClick={onBrowserAuth}
-                  disabled={syncPending() || connectPending()}
-                  class="w-full rounded-md border border-border bg-surface px-3 py-2 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-60"
-                >
-                  Sign in via browser — approve there, no password needed
-                </button>
-              </Show>
-            </div>
+                Sign in with your browser instead
+              </button>
+            </Show>
           </Show>
         </form>
       </Show>
 
       <Show when={!net.isLocal()}>
-        <div class="flex max-w-md flex-col gap-2 border-t border-border pt-4">
-          <div class="flex items-center justify-between">
-            <span class="text-[12.5px] font-medium">Saved servers</span>
-            <button
-              type="button"
-              onClick={() => setAdding((v) => !v)}
-              class="rounded-md border border-border px-2.5 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg"
-            >
-              Add server
-            </button>
-          </div>
-          <p class="text-[12px] text-muted">
-            Sign in to additional Relay servers — their projects appear in
-            the rail under their own label, and clicking one hops over.
-          </p>
-          <For
-            each={[...connections()].sort(
-              (a, b) =>
-                Number(b.url === net.serverUrl()) -
-                Number(a.url === net.serverUrl()),
-            )}
-          >
-            {(c) => {
-              const active = () => c.url === net.serverUrl();
-              const hue = connectionHue(c.url);
-              return (
-                <div
-                  class={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 ${
-                    active()
-                      ? "border-accent/30 bg-accent/5"
-                      : "border-border bg-surface"
-                  }`}
-                >
-                  <span
-                    class="h-2 w-2 shrink-0 rounded-full"
-                    style={{
-                      "background-color": active()
-                        ? "var(--color-emerald-500, #10b981)"
-                        : `hsl(${hue} 65% 55%)`,
-                    }}
-                  />
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-[12.5px] font-medium">{c.label}</p>
-                    <p class="truncate text-[11px] text-muted">{c.url}</p>
-                  </div>
-                  <Show
-                    when={active()}
-                    fallback={
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => activateConnection(c, "/app")}
-                          class="rounded-md border border-border px-2 py-0.5 text-[11.5px] text-muted transition-colors hover:bg-hover hover:text-fg"
-                        >
-                          Switch
-                        </button>
-                        <Tip
-                          text="Forget server"
-                          hint="Remove this server from the list — sign-in required to reconnect"
-                        >
-                          <button
-                            type="button"
-                            aria-label={`Forget ${c.label}`}
-                            onClick={() => forgetConnection(c.id)}
-                            class="rounded p-1 text-muted transition-colors hover:text-red-500"
-                          >
-                            <TrashIcon class="h-3.5 w-3.5" />
-                          </button>
-                        </Tip>
-                      </>
-                    }
-                  >
-                    <span class="rounded border border-accent/40 bg-accent-soft px-1.5 py-px text-[10px] font-medium uppercase tracking-wide text-accent-ink">
-                      active
-                    </span>
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
-          <Show when={connections().length === 0}>
-            <p class="text-[12px] text-muted/70">
-              No saved servers — signing in on another origin saves it here.
+        <Show
+          when={adding()}
+          fallback={
+            <p class="text-base text-muted">
+              Work on more than one server?{" "}
+              <button type="button" onClick={() => setAdding(true)} class="link font-semibold">
+                Add another
+              </button>{" "}
+              and its projects join your sidebar.
             </p>
-          </Show>
-          <Show when={adding()}>
-            <form onSubmit={onAddServer} class="flex flex-col gap-2 pt-1">
-              <input
-                type="url"
-                name="server_url"
-                required
-                placeholder="https://relay.example.com"
-                aria-label="Server URL"
-                class={inputClass}
-              />
-              <input
-                type="email"
-                name="email"
-                required
-                autocomplete="email"
-                placeholder="you@example.com"
-                aria-label="Account email"
-                class={inputClass}
-              />
-              <input
-                type="password"
-                name="password"
-                required
-                autocomplete="off"
-                placeholder="Password"
-                aria-label="Account password"
-                class={inputClass}
-              />
-              <div>
-                <SubmitButton pending={addPending()}>
-                  {addPending() ? "Signing in…" : "Save connection"}
-                </SubmitButton>
-              </div>
-            </form>
-          </Show>
-        </div>
+          }
+        >
+          <form onSubmit={onAddServer} class="flex max-w-sm flex-col gap-4">
+            <ServerFields title="Add another server" note="You stay signed in here as well." />
+            <div class="flex gap-2">
+              <SubmitButton pending={addPending()}>{addPending() ? "Signing in" : "Add server"}</SubmitButton>
+              <button type="button" class={secondaryButtonClass} onClick={() => setAdding(false)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Show>
       </Show>
 
       <FormError message={error()} />
       <Show when={result()}>
-        <p class="text-[13px] text-emerald-500">{result()}</p>
+        <p class="text-base text-good" role="status">{result()}</p>
       </Show>
-    </div>
+    </>
   );
 }
 
+// Where to sign in and as whom: the same three fields in every place that
+// reaches for a server.
+function ServerFields(props: { title: string; note: string; url?: string; free?: boolean }) {
+  let urlInput: HTMLInputElement | undefined;
+  return (
+    <>
+      <div>
+        <h3 class="text-md font-semibold">{props.title}</h3>
+        <p class="text-base text-muted">{props.note}</p>
+      </div>
+      <div>
+        <Field label="Server address">
+          <input
+            ref={(el) => (urlInput = el)}
+            type="url"
+            name="server_url"
+            required
+            placeholder="https://relay.example.com"
+            value={props.url ?? ""}
+            class={inputClass}
+          />
+        </Field>
+        <Show when={props.free}>
+          <p class="mt-1.5 text-base text-muted">
+            None yet?{" "}
+            <button
+              type="button"
+              class="link font-semibold"
+              onClick={() => {
+                if (!urlInput) return;
+                urlInput.value = FREE_SERVER_URL;
+                urlInput.focus();
+              }}
+            >
+              Use the free shared one
+            </button>
+            . It does not keep file attachments.
+          </p>
+        </Show>
+      </div>
+      <Field label="Email">
+        <input type="email" name="email" required autocomplete="email" class={inputClass} />
+      </Field>
+      <Field label="Password">
+        <input type="password" name="password" required autocomplete="current-password" class={inputClass} />
+      </Field>
+    </>
+  );
+}
+
+const roleLabel = (role: string) => role.charAt(0).toUpperCase() + role.slice(1);
+
 export default function Settings() {
   const session = useSession();
-  const current = () => session.workspaces()[0];
+  const current = activeWorkspace(session.workspaces);
   const canInvite = () => {
     const role = current()?.role;
     return role === "owner" || role === "admin";
   };
   const [showNew, setShowNew] = createSignal(false);
-  const [avatarError, setAvatarError] = createSignal<string | null>(null);
 
   return (
-    <div class="mx-auto w-full max-w-2xl px-6 py-8">
-      <h1 class="mb-6 text-[15px] font-semibold">Settings</h1>
+    <div class={pageClass}>
+      <PageHead title="Settings" />
 
-      <Section title="Connection">
-        <ConnectionSection />
-      </Section>
-
-      <Section title="Appearance">
-        <AppearanceSection />
-      </Section>
-
-      <Show when={isDesktop()}>
-        <Section title="Desktop">
-          <DesktopSection />
-        </Section>
-      </Show>
-
-      <Show when={!net.isLocal()}>
-        <Section title="Notifications">
-          <NotificationsSection />
-        </Section>
-      </Show>
-
-      <Section title="Account">
-        <div class="mb-5 flex items-center gap-3">
-          <Show
-            when={session.user()?.avatar_url}
-            fallback={
-              <span class="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface font-mono text-[13px] text-muted">
-                {(session.user()?.name ?? "?").slice(0, 1).toUpperCase()}
-              </span>
+      <SettingsSection title="You">
+        <SettingsCard>
+          <PictureRow
+            title={session.user()?.name ?? ""}
+            note={session.user()?.email}
+            tile={<Face name={session.user()?.name ?? "?"} avatar={session.user()?.avatar_url} size={44} />}
+            url={session.user()?.avatar_url}
+            file="avatar"
+            canEdit
+            onFile={async (f) => {
+              await api.uploadAvatar(f);
+              await session.refresh();
+            }}
+            onUrl={
+              net.isLocal()
+                ? undefined
+                : async (u) => {
+                    await api.uploadImageURL("/api/me/avatar", u);
+                    await session.refresh();
+                  }
             }
-          >
-            {(url) => (
-              <img
-                src={mediaURL(url())}
-                alt=""
-                class="h-10 w-10 rounded-full border border-border object-cover"
-              />
-            )}
+          />
+          <Show when={!net.isLocal()}>
+            <NameColorRow />
+            <GitHubLoginRow />
           </Show>
-          <div class="min-w-0 flex-1">
-            <p class="text-[13px] font-medium">{session.user()?.name}</p>
-            <p class="text-[13px] text-muted">{session.user()?.email}</p>
-          </div>
-          <label class="relative cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1 text-[12px] hover:bg-hover">
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon"
-              class="sr-only"
-              onChange={async (e) => {
-                const f = e.currentTarget.files?.[0];
-                if (!f) return;
-                try {
-                  await api.uploadAvatar(f);
-                  await session.refresh();
-                } catch (err) {
-                  setAvatarError(errorMessage(err, "Upload failed"));
-                }
-                e.currentTarget.value = "";
-              }}
-            />
-            Set avatar
-          </label>
-          <Show when={session.user()?.avatar_url}>
-            {(url) => (
-              <Tip text="Download avatar">
-                <a
-                  href={url().startsWith("blob:") ? url() : mediaURL(`${url()}?download=1`)}
-                  download="avatar"
-                  aria-label="Download avatar"
-                  class="rounded-md border border-border bg-surface p-1.5 text-muted hover:bg-hover hover:text-fg"
-                >
-                  <DownloadIcon class="h-3.5 w-3.5" />
-                </a>
-              </Tip>
-            )}
-          </Show>
-        </div>
-        <Show when={!net.isLocal()}>
-          <div class="mt-3 max-w-sm">
-            <ImageURLField
-              placeholder="https://example.com/avatar.png"
-              onSubmit={async (u) => {
-                await api.uploadImageURL("/api/me/avatar", u);
-                await session.refresh();
-              }}
-            />
-          </div>
-        </Show>
-        <FormError message={avatarError()} />
-        <Show when={!net.isLocal()}>
-          <NameColorRow />
-          <GitHubLoginRow />
-        </Show>
+        </SettingsCard>
         <Show when={!net.isLocal()}>
           <ChangePasswordForm />
         </Show>
-      </Section>
+      </SettingsSection>
 
-      <Section title="Workspace">
+      <SettingsSection title="Appearance" note="On this device.">
+        <AppearanceSection />
+      </SettingsSection>
+
+      <Show when={!net.isLocal()}>
+        <SettingsSection title="Notifications" note="What waits on you is always on Your turn, with or without these.">
+          <NotificationsSection />
+        </SettingsSection>
+      </Show>
+
+      <SettingsSection title="Server" note="Where your work is stored.">
+        <ConnectionSection />
+      </SettingsSection>
+
+      <Show when={isDesktop()}>
+        <SettingsSection title="Desktop app">
+          <DesktopSection />
+        </SettingsSection>
+      </Show>
+
+      <SettingsSection title="Workspace" note="The people and projects you share.">
         <Show
           when={current()}
           fallback={
-            <div class="flex flex-col gap-4">
-              <p class="text-[13px] text-muted">
-                You are not in a workspace yet.
-              </p>
+            <>
+              <p class="text-md text-muted">You are not in a workspace yet. Start one, or ask to be added to theirs.</p>
               <NewWorkspaceForm onCreated={() => session.refresh()} />
-            </div>
+            </>
           }
         >
           {(ws) => (
-            <div class="flex flex-col gap-5">
-              <div class="flex items-center justify-between">
-                <div>
-                  <p class="text-[13px] font-medium">{ws().name}</p>
-                  <p class="font-mono text-[11px] text-muted">
-                    {ws().slug} · {ws().role}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  class={primaryButtonClass}
-                  onClick={() => setShowNew((v) => !v)}
-                >
-                  New workspace
-                </button>
-              </div>
-              <div class="flex items-center gap-3">
-                <Show
-                  when={ws().avatar_url}
-                  fallback={
-                    <span class="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface font-mono text-[13px] text-muted">
-                      {ws().name.slice(0, 1).toUpperCase()}
-                    </span>
-                  }
-                >
-                  {(url) => (
-                    <img
-                      src={mediaURL(url())}
-                      alt=""
-                      class="h-10 w-10 rounded-lg border border-border object-cover"
-                    />
-                  )}
-                </Show>
-                <div class="min-w-0 flex-1 text-[12px] text-muted">
-                  Workspace icon — shown in the rail header.
-                </div>
-                <Show when={ws().avatar_url}>
-                  {(url) => (
-                    <Tip text="Download icon">
-                      <a
-                        href={url().startsWith("blob:") ? url() : mediaURL(`${url()}?download=1`)}
-                        download="workspace-icon"
-                        aria-label="Download workspace icon"
-                        class="rounded-md border border-border bg-surface p-1.5 text-muted hover:bg-hover hover:text-fg"
-                      >
-                        <DownloadIcon class="h-3.5 w-3.5" />
-                      </a>
-                    </Tip>
-                  )}
-                </Show>
-                <Show when={canInvite()}>
-                  <label class="relative cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1 text-[12px] hover:bg-hover">
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon"
-                      class="sr-only"
-                      onChange={async (e) => {
-                        const f = e.currentTarget.files?.[0];
-                        if (!f) return;
-                        try {
-                          await api.uploadWorkspaceIcon(ws().id, f);
+            <>
+              <SettingsCard>
+                <PictureRow
+                  title={ws().name}
+                  note={`You are ${/^[aeiou]/.test(ws().role) ? "an" : "a"} ${ws().role} here`}
+                  tile={<ProjectTile project={{ name: ws().name, icon_url: ws().avatar_url }} size={44} />}
+                  url={ws().avatar_url}
+                  file="workspace-icon"
+                  canEdit={canInvite()}
+                  onFile={async (f) => {
+                    await api.uploadWorkspaceIcon(ws().id, f);
+                    await session.refresh();
+                  }}
+                  onUrl={
+                    net.isLocal()
+                      ? undefined
+                      : async (u) => {
+                          await api.uploadImageURL(`/api/workspaces/${ws().id}/icon`, u);
                           await session.refresh();
-                        } catch (err) {
-                          setAvatarError(errorMessage(err, "Upload failed"));
                         }
-                        e.currentTarget.value = "";
-                      }}
-                    />
-                    Set icon
-                  </label>
-                </Show>
+                  }
+                />
+              </SettingsCard>
+              <div>
+                <h3 class="mb-2 text-md font-semibold">Members</h3>
+                <MemberList workspaceId={ws().id} canInvite={canInvite()} />
               </div>
-              <Show when={canInvite() && !net.isLocal()}>
-                <div class="max-w-sm">
-                  <ImageURLField
-                    placeholder="https://example.com/icon.png"
-                    onSubmit={async (u) => {
-                      await api.uploadImageURL(
-                        `/api/workspaces/${ws().id}/icon`,
-                        u,
-                      );
-                      await session.refresh();
-                    }}
-                  />
-                </div>
-              </Show>
-              <Show when={showNew()}>
+              <Show
+                when={showNew()}
+                fallback={
+                  <div>
+                    <button type="button" class={secondaryButtonClass} onClick={() => setShowNew(true)}>
+                      New workspace
+                    </button>
+                  </div>
+                }
+              >
                 <NewWorkspaceForm
                   onCreated={() => {
                     setShowNew(false);
-                    session.refresh();
+                    void session.refresh();
                   }}
                 />
               </Show>
-              <MemberList workspaceId={ws().id} canInvite={canInvite()} />
-            </div>
+            </>
           )}
         </Show>
-      </Section>
+      </SettingsSection>
 
       <Show when={!net.isLocal() && current()}>
         {(ws) => (
           <>
-            <Section title="Agents">
-              <AgentsSection workspaceId={ws().id} canManage={canInvite()} />
-            </Section>
-            <Section title="GitHub">
+            <SettingsSection
+              title="Git providers"
+              note="Connect GitHub, GitLab or Bitbucket to mirror issues, pull requests and code."
+            >
               <GitHubAppSection workspaceId={ws().id} canManage={canInvite()} />
-            </Section>
-            <Section title="Email">
+            </SettingsSection>
+            <SettingsSection
+              title="Email"
+              note="The mail server for password resets and for channels that copy messages to an inbox."
+            >
               <SmtpSection canManage={current()?.role === "owner"} />
-            </Section>
+            </SettingsSection>
           </>
         )}
       </Show>

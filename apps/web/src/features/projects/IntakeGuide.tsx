@@ -1,19 +1,24 @@
-// IntakeGuide — the setup wizard for a support-intake channel. Shows the
+// IntakeGuide - the setup steps for a support-intake channel. Shows the
 // channel's inbound hook (create/rotate inline), the payload contract,
 // copy-paste snippets per language, and a ready-made prompt to hand to an
 // AI coding agent so it can wire the integration itself.
-import { Dialog } from "@ark-ui/solid";
 import type { Channel, InboundHook } from "@relay/api-client";
-import { createResource, createSignal, For, Show } from "solid-js";
-import { Portal } from "solid-js/web";
+import { createResource, createSignal, For, Show, type ParentProps } from "solid-js";
 import { copyText } from "../../lib/clipboard";
 import { api } from "../../lib/api";
 import { net } from "../../lib/net";
-import { CheckIcon, CopyIcon, XIcon } from "../../components/icons";
-import { FormError, Spinner } from "../../components/ui";
+import { Modal } from "../../components/Modal";
+import { CopyValue } from "../../components/settings";
+import { FormError, primaryButtonClass, secondaryButtonClass, Segmented, Spinner } from "../../components/ui";
 
-const langTabs = ["curl", "javascript", "python", "go", "ai prompt"] as const;
-type LangTab = (typeof langTabs)[number];
+const langTabs = [
+  { value: "curl", label: "curl" },
+  { value: "javascript", label: "JavaScript" },
+  { value: "python", label: "Python" },
+  { value: "go", label: "Go" },
+  { value: "ai prompt", label: "Prompt for an agent" },
+] as const;
+type LangTab = (typeof langTabs)[number]["value"];
 
 // snippet builders — each returns the example for its language, with the
 // hook URL inlined so the result is paste-ready.
@@ -154,62 +159,68 @@ wildcards. Missing paths fall back to the standard fields above.`,
 function opsSnippet(url: string): string {
   return `HOOK_URL="${url}"
 
-# uptime probe (cron every minute)
+# Uptime check, once a minute. state: up, degraded, down or maintenance
 curl -X POST "$HOOK_URL" \\
   -H "Content-Type: application/json" \\
   -d '{
     "kind":       "status",
     "service":    "api",
-    "state":      "up",        // up | degraded | down | maintenance
+    "state":      "up",
     "latency_ms": 84,
     "env":        "prod",
     "url":        "https://grafana.example.com/d/api",
     "fields":     { "region": "eu-central" }
   }'
 
-# error tracker
+# Error tracker. level: debug, info, warn, error or fatal
+# The same key keeps one thread per bug
 curl -X POST "$HOOK_URL" \\
   -H "Content-Type: application/json" \\
   -d '{
     "kind":    "error",
     "service": "web",
-    "level":   "error",        // debug | info | warn | error | fatal
+    "level":   "error",
     "release": "v0.9.11",
     "subject": "TypeError: n.items is undefined",
     "message": "stack trace or error detail here",
-    "key":     "err-a91f"      // same key -> one ticket thread per bug
+    "key":     "err-a91f"
   }'`;
 }
 
 // chatRepliesSnippet — the pull path shown when the channel is in
 // live-chat mode.
 function chatRepliesSnippet(url: string): string {
-  return `// Poll for replies on a ticket (chat-mode channels only)
+  return `// Ask for new replies on a ticket
 const r = await fetch("${url}/messages?key=ticket-4821&after=" + lastId);
 const { messages } = await r.json();
-// via_hook=true  -> our own posts coming back — don't re-render them
-// via_hook=false -> the support team's replies — show to the customer
+// via_hook=true: our own posts coming back, do not show them again
+// via_hook=false: a reply from the team, show it to the customer
 for (const m of messages) if (!m.via_hook) render(m);`;
 }
 
-function CopyButton(props: { text: () => string }) {
+function Code(props: { text: string; label: string }) {
   const [done, setDone] = createSignal(false);
   return (
-    <button
-      type="button"
-      class="flex items-center gap-1 text-[11px] text-muted transition-colors hover:text-fg"
-      onClick={async () => {
-        if (await copyText(props.text())) {
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        }
-      }}
-    >
-      <Show when={done()} fallback={<CopyIcon class="h-3 w-3" />}>
-        <CheckIcon class="h-3 w-3" />
-      </Show>
-      {done() ? "Copied" : "Copy"}
-    </button>
+    <div class="relative">
+      <pre
+        aria-label={props.label}
+        class="max-h-72 overflow-auto whitespace-pre rounded-xl bg-sunken px-4 py-3.5 pr-20 font-mono text-sm leading-relaxed"
+      >
+        {props.text}
+      </pre>
+      <button
+        type="button"
+        class={`${secondaryButtonClass} absolute right-2.5 top-2.5 !h-7 !px-2.5`}
+        onClick={async () => {
+          if (await copyText(props.text)) {
+            setDone(true);
+            setTimeout(() => setDone(false), 1500);
+          }
+        }}
+      >
+        {done() ? "Copied" : "Copy"}
+      </button>
+    </div>
   );
 }
 
@@ -262,60 +273,71 @@ function HookBlock(props: {
   };
 
   return (
-    <div class="rounded-md border border-border bg-hover/40 px-3 py-2.5">
+    <div class="flex flex-col gap-3">
       <Show
-        when={props.hook()}
+        when={props.freshUrl()}
         fallback={
-          <div class="flex items-center gap-2">
-            <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
-              POST {base()}
-              {"<token>"}
+          <div class="flex flex-wrap items-center gap-3">
+            <code class="min-w-0 flex-1 truncate rounded-md bg-surface-2 px-3 py-2 font-mono text-sm text-muted">
+              {base()}
+              {props.hook() ? `${props.hook()!.token_hint}...` : "<token>"}
             </code>
             <button
               type="button"
               disabled={busy()}
-              onClick={() => void create()}
-              class="shrink-0 rounded bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white transition-opacity disabled:opacity-40"
+              onClick={() => void (props.hook() ? rotate() : create())}
+              class={props.hook() ? secondaryButtonClass : primaryButtonClass}
             >
-              {busy() ? "Creating…" : "Create intake hook"}
+              {busy() ? "One moment" : props.hook() ? "Make a new address" : "Make the address"}
             </button>
           </div>
         }
       >
-        {(h: () => InboundHook) => (
-          <div class="flex items-center gap-2">
-            <span
-              class={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                h().enabled ? "bg-emerald-500" : "bg-muted/40"
-              }`}
-            />
-            <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
-              {h().name} · {base()}
-              {h().token_hint}…
-            </code>
-            <button
-              type="button"
-              disabled={busy()}
-              onClick={() => void rotate()}
-              class="shrink-0 text-[11.5px] text-muted transition-colors hover:text-fg"
-            >
-              Rotate URL
-            </button>
-          </div>
-        )}
+        <CopyValue once label="The address" value={props.freshUrl()} />
       </Show>
-      <Show when={props.freshUrl()}>
-        <div class="mt-2 rounded border border-amber-500/40 bg-amber-500/[0.06] px-2 py-1.5">
-          <p class="text-[10px] font-medium uppercase tracking-wider text-amber-600 dark:text-amber-400">
-            URL — shown once
-          </p>
-          <p class="mt-0.5 select-all break-all font-mono text-[11px]">
-            {props.freshUrl()}
-          </p>
-        </div>
+      <Show when={props.hook() && !props.freshUrl()}>
+        <p class="text-base text-muted">
+          Only the start is kept here. If the full address is lost, make a new one: the old one stops working.
+        </p>
       </Show>
       <FormError message={err()} />
     </div>
+  );
+}
+
+/** What each field in a report is for. */
+const FIELDS = [
+  ["message", "The report itself. The only one that is required, and Markdown works"],
+  ["subject", "A bold heading above it"],
+  ["from", "Who it came from, such as a customer's id"],
+  ["kind", "Your own word for the type, such as bug or billing"],
+  ["key", "The same key keeps every message about one ticket in one thread"],
+  ["attachments", "Up to 5 files, each with name, content_type and data in base64"],
+] as const;
+const OPS_FIELDS = [
+  ["service, state", "What is being watched, and whether it is up, degraded, down or in maintenance"],
+  ["latency_ms, level", "How long it took to answer, and how serious: debug, info, warn, error or fatal"],
+  ["env, release, url, at", "Where it runs, which version, a link to the source and when it happened"],
+  ["fields", "Anything else, as names and values"],
+] as const;
+
+function Step(props: ParentProps<{ n: number; title: string; note?: string }>) {
+  return (
+    <li class="grid gap-x-4 sm:grid-cols-[28px_minmax(0,1fr)]">
+      <span
+        aria-hidden="true"
+        class="grid h-7 w-7 place-items-center rounded-full bg-fg text-base font-semibold text-bg max-sm:mb-2"
+      >
+        {props.n}
+      </span>
+      <div class="min-w-0">
+        <h3 class="text-lg font-semibold leading-7">{props.title}</h3>
+        <Show when={props.note}>
+          <p class="text-base text-muted">{props.note}</p>
+        </Show>
+        <div class="mt-3">{props.children}</div>
+      </div>
+    </li>
   );
 }
 
@@ -341,243 +363,114 @@ export function IntakeGuide(props: {
   const body = () =>
     opsMode() && tab() === "curl" ? opsSnippet(url()) : snippets(url())[tab()];
 
+  const chat = () => props.channel()?.intake_mode === "chat";
+  const fields = () => (opsMode() ? [...FIELDS, ...OPS_FIELDS] : FIELDS);
+
   return (
-    <Dialog.Root
+    <Modal
+      wide
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title={opsMode() ? "Connect your services" : "Take in reports from your product"}
+      note={
+        opsMode()
+          ? `Uptime checks, errors and deploys land in ${props.channel()?.name ?? "this channel"} and drive its status strip.`
+          : `Anything your product sends lands in ${props.channel()?.name ?? "this channel"}, one thread per ticket.`
+      }
+      footer={
+        <div class="flex flex-wrap items-center gap-3">
+          <p class="min-w-[min(100%,16rem)] flex-1 text-base text-muted">
+            Agents can read what arrives. Block them in the channel's menu if this should stay between people.
+          </p>
+          <button
+            type="button"
+            class={`${secondaryButtonClass} !text-bad`}
+            onClick={() => {
+              props.onMode("");
+              props.onOpenChange(false);
+            }}
+          >
+            Stop taking reports
+          </button>
+        </div>
+      }
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto p-4 pt-[6vh]">
-          <Dialog.Content class="w-full max-w-2xl rounded-md border border-border bg-surface p-5 shadow-lg outline-none">
-            <div class="flex items-start gap-2">
-              <div class="min-w-0 flex-1">
-                <Dialog.Title class="text-[14px] font-semibold">
-                  {props.channel()?.intake_mode === "ops"
-                    ? "Ops intake — "
-                    : "Support intake — "}
-                  #{props.channel()?.name ?? "channel"}
-                </Dialog.Title>
-                <Dialog.Description class="mt-1 text-[12px] text-muted">
-                  {props.channel()?.intake_mode === "ops"
-                    ? "Anything that can POST JSON can feed this board — uptime probes, error trackers, CI, deploy bots. Structured fields land on message.meta and drive the status strip above."
-                    : "Anything that can POST JSON can file a report into this channel. "}
-                  The path token is the credential — keep it server-side.{" "}
-                  {props.channel()?.intake_mode === "chat"
-                    ? "Live chat is on — the token can also pull replies."
-                    : props.channel()?.intake_mode === "ops"
-                      ? "Events flow in only — the board above is the output."
-                      : "Receive-only — replies stay inside Relay."}
-                </Dialog.Description>
-              </div>
-              <Dialog.CloseTrigger class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg">
-                <XIcon class="h-4 w-4" />
-              </Dialog.CloseTrigger>
-            </div>
+      <ol class="mt-6 flex flex-col gap-9">
+        <Step
+          n={1}
+          title="Make the address"
+          note="Anyone who has it can post here, so keep it on your server and out of browsers and apps."
+        >
+          <Show when={!hooks.loading || hooks.latest} fallback={<Spinner class="h-4 w-4" />}>
+            <HookBlock
+              projectId={props.projectId}
+              channelId={props.channel()?.id ?? ""}
+              hook={hook}
+              freshUrl={freshUrl}
+              onChanged={refetch}
+              onFresh={setFreshUrl}
+            />
+          </Show>
+        </Step>
 
-            <div class="mt-4">
-              <h3 class="text-[12px] font-semibold">1 · Endpoint</h3>
-              <p class="mt-1 text-[11.5px] text-muted">
-                One inbound hook per channel. Create it, copy the URL once,
-                store it in your product's config.
+        <Step n={2} title="Send something to it" note="A POST with JSON. The address above is already filled in.">
+          <Segmented label="Example" value={tab()} onChange={setTab} options={langTabs} class="mb-2.5" />
+          <Code text={body()} label="Example" />
+          <details class="mt-3">
+            <summary class="cursor-pointer text-md font-medium">Every field you can send</summary>
+            <dl class="mt-3 grid gap-x-5 gap-y-2 text-base sm:grid-cols-[auto_minmax(0,1fr)]">
+              <For each={fields()}>
+                {([name, what]) => (
+                  <>
+                    <dt class="font-mono text-sm leading-6">{name}</dt>
+                    <dd class="text-muted">{what}.</dd>
+                  </>
+                )}
+              </For>
+            </dl>
+            <p class="mt-4 text-base text-muted">
+              Does your tool send its own shape, as Grafana does? Open project settings, find this address under
+              "Let software post here", and map its fields to these.
+            </p>
+          </details>
+        </Step>
+
+        <Show
+          when={!opsMode()}
+          fallback={
+            <Step n={3} title="Watch the strip">
+              <p class="text-md text-muted">
+                It shows the latest state of each service and the worst state of each day for a month. Agents read the
+                same thing with the <code class="font-mono text-sm">ops_summary</code> tool, and your own dashboards
+                can fetch it from <code class="font-mono text-sm">/api/conversations/{props.channel()?.id}/ops</code>.
               </p>
-              <div class="mt-2">
-                <Show when={hooks.state === "ready"} fallback={<Spinner class="h-4 w-4" />}>
-                  <HookBlock
-                    projectId={props.projectId}
-                    channelId={props.channel()?.id ?? ""}
-                    hook={hook}
-                    freshUrl={freshUrl}
-                    onChanged={refetch}
-                    onFresh={setFreshUrl}
-                  />
-                </Show>
-              </div>
-            </div>
-
-            <div class="mt-4">
-              <h3 class="text-[12px] font-semibold">2 · Payload</h3>
-              <div class="mt-1.5 grid grid-cols-[110px_1fr] gap-y-1 rounded-md border border-border px-3 py-2 text-[11.5px]">
-                <code class="font-mono text-fg">message</code>
-                <span class="text-muted">
-                  required (or <code class="font-mono">text</code> /{" "}
-                  <code class="font-mono">body</code>) — markdown rendered
-                </span>
-                <code class="font-mono text-fg">from</code>
-                <span class="text-muted">external sender attribution</span>
-                <code class="font-mono text-fg">kind</code>
-                <span class="text-muted">
-                  report type — free-form, your own names; colored chip +
-                  label
-                </span>
-                <code class="font-mono text-fg">subject</code>
-                <span class="text-muted">bold heading above the body</span>
-                <code class="font-mono text-fg">key</code>
-                <span class="text-muted">
-                  stable ticket key — the first post opens a dedicated
-                  sub-chat under this channel; same-key posts join it
-                </span>
-                <code class="font-mono text-fg">attachments</code>
-                <span class="text-muted">
-                  up to 5 ·{" "}
-                  <code class="font-mono">
-                    {"{name, content_type, data: base64}"}
-                  </code>
-                </span>
-                <Show when={props.channel()?.intake_mode === "ops"}>
-                  <code class="font-mono text-fg">service · state</code>
-                  <span class="text-muted">
-                    the monitored entity +{" "}
-                    <code class="font-mono">up | degraded | down | maintenance</code>{" "}
-                    — latest per service drives the board
-                  </span>
-                  <code class="font-mono text-fg">latency_ms · level</code>
-                  <span class="text-muted">
-                    probe latency · severity debug…fatal
-                  </span>
-                  <code class="font-mono text-fg">env · release · url · at</code>
-                  <span class="text-muted">
-                    environment, version, source link, event time
-                  </span>
-                  <code class="font-mono text-fg">fields</code>
-                  <span class="text-muted">
-                    <code class="font-mono">{"{label: value}"}</code> — any
-                    key/value pairs, rendered on the card
-                  </span>
-                </Show>
-              </div>
-              <p class="mt-1.5 text-[11px] leading-snug text-muted">
-                Already emitting a different shape? Project → Webhooks →{" "}
-                <em>Edit</em> accepts a <code class="font-mono">payload_map</code>{" "}
-                of target field → dot path, including numeric array indexes
-                and <code class="font-mono">*</code> array wildcards, so
-                Alertmanager/Grafana-style payloads can ingest without a
-                shim.
-              </p>
-            </div>
-
-            <div class="mt-4">
-              <div class="flex items-center gap-2">
-                <h3 class="text-[12px] font-semibold">3 · Wire it in</h3>
-                <div class="ml-auto flex items-center gap-1">
-                  <For each={langTabs}>
-                    {(t) => (
-                      <button
-                        type="button"
-                        onClick={() => setTab(t)}
-                        class={`rounded px-2 py-0.5 text-[11px] transition-colors ${
-                          tab() === t
-                            ? "bg-hover font-medium text-fg"
-                            : "text-muted hover:text-fg"
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </div>
-              <div class="mt-1.5 rounded-md border border-border bg-bg">
-                <div class="flex items-center justify-between border-b border-border/60 px-3 py-1.5">
-                  <span class="text-[10.5px] font-medium uppercase tracking-wider text-muted">
-                    {tab()}
-                  </span>
-                  <CopyButton text={body} />
-                </div>
-                <pre class="max-h-64 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre">
-                  {body()}
-                </pre>
-              </div>
-            </div>
-
-            <div class="mt-4 rounded-md border border-border bg-hover/40 px-3 py-2.5">
-              <h3 class="text-[12px] font-semibold">
-                {opsMode()
-                  ? "4 · Reading the board"
-                  : "4 · Replies back to your product"}
-              </h3>
-              <Show
-                when={opsMode()}
-                fallback={
-                  <Show
-                    when={props.channel()?.intake_mode === "chat"}
-                    fallback={
-                      <p class="mt-1 text-[11.5px] leading-relaxed text-muted">
-                        This channel is{" "}
-                        <span class="font-medium text-fg">receive-only</span>{" "}
-                        — replies stay inside Relay. Flip on{" "}
-                        <span class="font-medium text-fg">live chat</span> in
-                        the channel header to let the platform pull replies, or
-                        create an outbound{" "}
-                        <code class="font-mono">message.created</code> webhook
-                        (project → Webhooks) to push them.
-                      </p>
-                    }
-                  >
-                    <p class="mt-1 text-[11.5px] leading-relaxed text-muted">
-                      <span class="font-medium text-fg">Live chat is on.</span>{" "}
-                      Each ticket is a sub-chat under this channel — whatever
-                      the team posts inside it is what the platform pulls. Poll
-                      the same token at{" "}
-                      <code class="font-mono">
-                        GET {"<hook-url>"}/messages?key=…&after=…
-                      </code>{" "}
-                      (120 reads/min) or subscribe an outbound webhook to{" "}
-                      <code class="font-mono">message.created</code> for push.
-                      Either way, skip posts tagged{" "}
-                      <code class="font-mono">"webhook"</code> /{" "}
-                      <code class="font-mono">via_hook</code> — forwarding them
-                      back would echo-loop.
-                    </p>
-                    <div class="mt-2 rounded-md border border-border bg-bg">
-                      <div class="flex items-center justify-between border-b border-border/60 px-3 py-1.5">
-                        <span class="text-[10.5px] font-medium uppercase tracking-wider text-muted">
-                          pull replies
-                        </span>
-                        <CopyButton text={() => chatRepliesSnippet(url())} />
-                      </div>
-                      <pre class="overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre">
-                        {chatRepliesSnippet(url())}
-                      </pre>
-                    </div>
-                  </Show>
-                }
-              >
-                <p class="mt-1 text-[11.5px] leading-relaxed text-muted">
-                  The strip above the channel is the product:{" "}
-                  <span class="font-medium text-fg">service pills</span> track
-                  the latest <code class="font-mono">state</code> per{" "}
-                  <code class="font-mono">service</code>, the{" "}
-                  <span class="font-medium text-fg">30-day bar</span> colors
-                  each day by its worst state, and every post renders as a
-                  card in the feed. Agents can read the same summary via the{" "}
-                  <code class="font-mono">ops_summary</code> MCP tool — or
-                  block them entirely with the lock toggle in the header.{" "}
-                  <code class="font-mono">GET /api/conversations/&lt;id&gt;/ops</code>{" "}
-                  serves the raw aggregation for your own dashboards.
+            </Step>
+          }
+        >
+          <Step n={3} title="Send replies back">
+            <Show
+              when={chat()}
+              fallback={
+                <p class="text-md text-muted">
+                  Replies stay in Relay for now. To let your product fetch them, choose the live chat option in the
+                  channel's menu. To have them sent to you instead, add "New message" under "Send events out" in
+                  project settings.
                 </p>
-              </Show>
-            </div>
-
-            <div class="mt-5 flex items-center justify-between">
-              <p class="text-[11px] text-muted">
-                Pair with “block agents” in the header if intake should stay
-                human-only — or leave it open so agents can triage reports.
+              }
+            >
+              <p class="mb-3 text-md text-muted">
+                What the team writes in a ticket's thread is what the customer sees, so keep internal notes out of it.
+                Your product asks for new replies at the same address, up to 120 times a minute.
               </p>
-              <button
-                type="button"
-                class="shrink-0 rounded px-2.5 py-1 text-[11.5px] text-red-500/80 transition-colors hover:bg-hover hover:text-red-500"
-                onClick={() => {
-                  props.onMode("");
-                  props.onOpenChange(false);
-                }}
-              >
-                Disable intake
-              </button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+              <Code text={chatRepliesSnippet(url())} label="Fetching replies" />
+              <p class="mt-3 text-base text-muted">
+                Never send a message marked <code class="font-mono text-sm">via_hook</code> back here. It came from
+                your product, and it would go round for ever.
+              </p>
+            </Show>
+          </Step>
+        </Show>
+      </ol>
+    </Modal>
   );
 }

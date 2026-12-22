@@ -1,12 +1,7 @@
-import {
-  createResource,
-  createSignal,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { createResource, createSignal, Show } from "solid-js";
 import { api } from "../../lib/api";
-import { XIcon } from "../../components/icons";
-import { inputClass, Spinner } from "../../components/ui";
+import { Modal } from "../../components/Modal";
+import { Field, FormError, inputClass, primaryButtonClass, secondaryButtonClass } from "../../components/ui";
 import { Select } from "../../components/Select";
 
 // In-app "file a GitHub issue" / "open a pull request" modals — the created
@@ -27,48 +22,41 @@ export function openCreatePull(projectId: string, repo: string) {
 }
 
 export function GitHubCreateModalHost() {
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      setIssueTarget(null);
-      setPrTarget(null);
-    }
-  };
-  window.addEventListener("keydown", onKey);
-  onCleanup(() => window.removeEventListener("keydown", onKey));
   return (
     <>
-      <Show when={issueTarget()} keyed>
-        {(t) => <CreateIssueModal {...t} onClose={() => setIssueTarget(null)} />}
-      </Show>
-      <Show when={prTarget()} keyed>
-        {(t) => <CreatePullModal {...t} onClose={() => setPrTarget(null)} />}
-      </Show>
+      <Modal
+        open={issueTarget() !== null}
+        onClose={() => setIssueTarget(null)}
+        title="New GitHub issue"
+        note={`Goes to ${issueTarget()?.repo ?? ""} and shows up in this project.`}
+      >
+        <Show when={issueTarget()} keyed>
+          {(t) => <CreateIssueModal {...t} onClose={() => setIssueTarget(null)} />}
+        </Show>
+      </Modal>
+      <Modal
+        open={prTarget() !== null}
+        onClose={() => setPrTarget(null)}
+        title="New pull request"
+        note={`In ${prTarget()?.repo ?? ""}.`}
+      >
+        <Show when={prTarget()} keyed>
+          {(t) => <CreatePullModal {...t} onClose={() => setPrTarget(null)} />}
+        </Show>
+      </Modal>
     </>
   );
 }
 
-function ModalShell(props: {
-  title: string;
-  onClose: () => void;
-  children: import("solid-js").JSX.Element;
-}) {
+function Buttons(props: { busy: boolean; ready: boolean; label: string; busyLabel: string; onClose: () => void }) {
   return (
-    <div
-      class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[12vh]"
-      onClick={(e) => e.target === e.currentTarget && props.onClose()}
-    >
-      <div class="w-full max-w-lg rounded-lg border border-border bg-surface shadow-xl">
-        <div class="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 class="text-[14px] font-semibold">{props.title}</h2>
-          <button
-            class="rounded p-1 text-muted hover:bg-surface-2 hover:text-fg"
-            onClick={props.onClose}
-          >
-            <XIcon class="h-4 w-4" />
-          </button>
-        </div>
-        <div class="p-4">{props.children}</div>
-      </div>
+    <div class="flex justify-end gap-2">
+      <button type="button" class={secondaryButtonClass} onClick={props.onClose}>
+        Cancel
+      </button>
+      <button type="submit" class={primaryButtonClass} disabled={!props.ready || props.busy}>
+        {props.busy ? props.busyLabel : props.label}
+      </button>
     </div>
   );
 }
@@ -94,50 +82,47 @@ function CreateIssueModal(props: {
       });
       props.onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to create issue");
+      setError(e instanceof Error ? e.message : "GitHub did not take the issue. Try again.");
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <ModalShell
-      title={`New issue · ${props.repo}`}
-      onClose={props.onClose}
+    <form
+      class="mt-4 flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
     >
-      <input
-        class={`${inputClass} w-full`}
-        placeholder="Issue title"
-        value={title()}
-        onInput={(e) => setTitle(e.currentTarget.value)}
-        autofocus
+      <Field label="Title">
+        <input
+          class={inputClass}
+          placeholder="What is wrong, or what is missing"
+          value={title()}
+          onInput={(e) => setTitle(e.currentTarget.value)}
+          maxlength={256}
+        />
+      </Field>
+      <Field label="Description">
+        <textarea
+          class={`${inputClass} resize-y`}
+          rows={6}
+          placeholder="Markdown works here"
+          value={body()}
+          onInput={(e) => setBody(e.currentTarget.value)}
+        />
+      </Field>
+      <FormError message={error()} />
+      <Buttons
+        busy={busy()}
+        ready={!!title().trim()}
+        label="Create on GitHub"
+        busyLabel="Creating"
+        onClose={props.onClose}
       />
-      <textarea
-        class={`${inputClass} mt-2 w-full`}
-        rows={6}
-        placeholder="Description (Markdown supported)"
-        value={body()}
-        onInput={(e) => setBody(e.currentTarget.value)}
-      />
-      <Show when={error()}>
-        <p class="mt-2 text-[12px] text-danger">{error()}</p>
-      </Show>
-      <div class="mt-3 flex justify-end gap-2">
-        <button
-          class="rounded-md px-3 py-1.5 text-[13px] text-muted hover:text-fg"
-          onClick={props.onClose}
-        >
-          Cancel
-        </button>
-        <button
-          class="rounded-md bg-accent px-3 py-1.5 text-[13px] font-medium text-white disabled:opacity-50"
-          disabled={!title().trim() || busy()}
-          onClick={submit}
-        >
-          {busy() ? "Filing…" : "File issue on GitHub"}
-        </button>
-      </div>
-    </ModalShell>
+    </form>
   );
 }
 
@@ -173,92 +158,85 @@ function CreatePullModal(props: {
       });
       props.onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to open pull request");
+      setError(e instanceof Error ? e.message : "GitHub did not take the pull request. Try again.");
     } finally {
       setBusy(false);
     }
   };
 
+  const names = () => (branches.error ? [] : (branches()?.branches ?? []).map((b) => b.name));
+  const main = () => (branches.error ? "main" : (branches()?.default_branch ?? "main"));
+
   return (
-    <ModalShell
-      title={`New pull request · ${props.repo}`}
-      onClose={props.onClose}
+    <form
+      class="mt-4 flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
     >
-      <Show when={branches.loading}>
-        <p class="flex items-center gap-2 py-2 text-[12px] text-muted">
-          <Spinner /> Loading branches…
-        </p>
-      </Show>
-      <div class="flex items-center gap-2">
-        <Select
-          class="flex-1"
-          ariaLabel="Head branch"
-          value={head()}
-          onChange={setHead}
-          options={[
-            { value: "", label: "head branch…" },
-            ...(branches()?.branches ?? []).map((b) => ({
-              value: b.name,
-              label: b.name,
-            })),
-          ]}
-        />
-        <span class="text-muted">→</span>
-        <Select
-          class="flex-1"
-          ariaLabel="Base branch"
-          value={base()}
-          onChange={setBase}
-          options={[
-            {
-              value: branches()?.default_branch ?? "main",
-              label: `${branches()?.default_branch ?? "main"} (default)`,
-            },
-            ...(branches()?.branches ?? [])
-              .filter((b) => b.name !== branches()?.default_branch)
-              .map((b) => ({ value: b.name, label: b.name })),
-          ]}
-        />
+      <div class="grid gap-4 sm:grid-cols-2">
+        <Field label="Bring in">
+          <Select
+            ariaLabel="Branch to bring in"
+            triggerClass={inputClass}
+            value={head()}
+            onChange={setHead}
+            options={[
+              { value: "", label: branches.loading ? "Loading branches" : "Pick a branch" },
+              ...names()
+                .filter((n) => n !== (base() || main()))
+                .map((n) => ({ value: n, label: n })),
+            ]}
+          />
+        </Field>
+        <Field label="Into">
+          <Select
+            ariaLabel="Branch to merge into"
+            triggerClass={inputClass}
+            value={base() || main()}
+            onChange={setBase}
+            options={[main(), ...names().filter((n) => n !== main())].map((n) => ({ value: n, label: n }))}
+          />
+        </Field>
       </div>
-      <input
-        class={`${inputClass} mt-2 w-full`}
-        placeholder="Pull request title"
-        value={title()}
-        onInput={(e) => setTitle(e.currentTarget.value)}
-      />
-      <textarea
-        class={`${inputClass} mt-2 w-full`}
-        rows={5}
-        placeholder="Description (Markdown supported)"
-        value={body()}
-        onInput={(e) => setBody(e.currentTarget.value)}
-      />
-      <label class="mt-2 flex items-center gap-2 text-[13px] text-muted">
+      <Show when={branches.error}>
+        <FormError message="Could not load the branches. Close this and try again." />
+      </Show>
+      <Field label="Title">
+        <input
+          class={inputClass}
+          placeholder="What this change does"
+          value={title()}
+          onInput={(e) => setTitle(e.currentTarget.value)}
+        />
+      </Field>
+      <Field label="Description">
+        <textarea
+          class={`${inputClass} resize-y`}
+          rows={5}
+          placeholder="Why, and what to look at. Markdown works here"
+          value={body()}
+          onInput={(e) => setBody(e.currentTarget.value)}
+        />
+      </Field>
+      <label class="flex cursor-pointer items-center gap-2.5 text-base">
         <input
           type="checkbox"
+          class="accent-fg"
           checked={draft()}
           onChange={(e) => setDraft(e.currentTarget.checked)}
         />
-        Open as draft
+        Open as a draft, not ready to merge
       </label>
-      <Show when={error()}>
-        <p class="mt-2 text-[12px] text-danger">{error()}</p>
-      </Show>
-      <div class="mt-3 flex justify-end gap-2">
-        <button
-          class="rounded-md px-3 py-1.5 text-[13px] text-muted hover:text-fg"
-          onClick={props.onClose}
-        >
-          Cancel
-        </button>
-        <button
-          class="rounded-md bg-accent px-3 py-1.5 text-[13px] font-medium text-white disabled:opacity-50"
-          disabled={!title().trim() || !head() || busy()}
-          onClick={submit}
-        >
-          {busy() ? "Opening…" : "Open pull request"}
-        </button>
-      </div>
-    </ModalShell>
+      <FormError message={error()} />
+      <Buttons
+        busy={busy()}
+        ready={!!title().trim() && !!head()}
+        label="Open pull request"
+        busyLabel="Opening"
+        onClose={props.onClose}
+      />
+    </form>
   );
 }

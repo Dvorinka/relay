@@ -1,4 +1,4 @@
-import { A, useParams } from "@solidjs/router";
+import { useParams } from "@solidjs/router";
 import {
   createResource,
   createSignal,
@@ -11,16 +11,24 @@ import {
 import { api } from "../../lib/api";
 import { subscribe } from "../../lib/events";
 import { confirmDestructive } from "../../components/Confirm";
-import { Spinner, Tip } from "../../components/ui";
-import { IssueIcon, PlusIcon, SettingsIcon, XIcon } from "../../components/icons";
+import {
+  inputClass,
+  primaryButtonClass,
+  SearchField,
+  secondaryButtonClass,
+  Segmented,
+  Spinner,
+} from "../../components/ui";
+import { ProjectHead } from "../projects/ProjectHead";
+import { PlusIcon, XIcon } from "../../components/icons";
 import { Board } from "./Board";
-import { Timeline } from "./Timeline";
+import { NewIssueDialog } from "./NewIssueDialog";
+import { TimelineFeed } from "./TimelineFeed";
 import { Calendar } from "./Calendar";
-import type { IssueFilters } from "@relay/api-client";
 
-// Standalone kanban page — the chat header's Board button lands here so the
+// Standalone kanban page - the chat header's Board button lands here so the
 // board gets the full window instead of a sheet. Named boards (saved views)
-// show up as tabs.
+// persist active filters.
 export default function BoardPage() {
   const params = useParams<{ projectId: string }>();
   const [project] = createResource(
@@ -31,15 +39,22 @@ export default function BoardPage() {
     () => params.projectId,
     async (id) => (await api.listBoards(id)).boards,
   );
-  // Board configs have no dedicated event type yet — this only reconciles
+  const [labels] = createResource(
+    () => params.projectId,
+    async (id) => (await api.listLabels(id)).labels,
+  );
+  // Board configs have no dedicated event type yet - this only reconciles
   // after reconnects. (Board/Timeline/Calendar children listen themselves.)
   const unsubBoards = subscribe((e) => {
     if (e.type === "stream.resync") refetchBoards();
   });
   onCleanup(unsubBoards);
   const [activeBoard, setActiveBoard] = createSignal<string | null>(null);
+  const [filterQ, setFilterQ] = createSignal("");
+  const [filterLabel, setFilterLabel] = createSignal("");
   const [saving, setSaving] = createSignal(false);
-  // Board|Timeline|Calendar pick — persisted so the page reopens where it left.
+  const [adding, setAdding] = createSignal(false);
+  // Board|Timeline|Calendar pick - persisted so the page reopens where it left.
   type ViewMode = "board" | "timeline" | "calendar";
   const [view, setView] = createSignal<ViewMode>(
     (["board", "timeline", "calendar"] as const).find(
@@ -50,14 +65,34 @@ export default function BoardPage() {
     localStorage.setItem("relay.boardView", v);
     setView(v);
   };
+  type GroupMode = "status" | "holder";
+  const [groupBy, setGroupBy] = createSignal<GroupMode>(
+    localStorage.getItem("relay.boardGroup") === "holder" ? "holder" : "status",
+  );
+  const setGroupMode = (g: GroupMode) => {
+    localStorage.setItem("relay.boardGroup", g);
+    setGroupBy(g);
+  };
   let nameEl: HTMLInputElement | undefined;
 
-  const active = () => boards()?.find((b) => b.id === activeBoard());
+  const activeFilters = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (filterQ().trim()) out.q = filterQ().trim();
+    if (filterLabel()) out.label = filterLabel();
+    return out;
+  };
+
+  const selectBoard = (id: string | null) => {
+    setActiveBoard(id);
+    const saved = boards()?.find((b) => b.id === id)?.filters as Record<string, unknown> | undefined;
+    setFilterQ(typeof saved?.q === "string" ? saved.q : "");
+    setFilterLabel(typeof saved?.label === "string" ? saved.label : "");
+  };
 
   const saveBoard = async () => {
     const name = nameEl?.value.trim();
     if (!name) return;
-    await api.createBoard(params.projectId, { name, filters: {} });
+    await api.createBoard(params.projectId, { name, filters: activeFilters() });
     if (nameEl) nameEl.value = "";
     setSaving(false);
     refetchBoards();
@@ -65,161 +100,134 @@ export default function BoardPage() {
 
   return (
     <div class="flex h-full min-h-0 flex-col">
-      <header class="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4">
-        <A
-          href={`/app/p/${params.projectId}`}
-          class="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] text-muted transition-colors hover:bg-hover hover:text-fg"
-        >
-          <IssueIcon class="h-3.5 w-3.5 rotate-180" />
-          Chat
-        </A>
-        <Show when={project()}>
-          {(p) => (
-            <>
-              <span
-                class="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ "background-color": p().color ?? "var(--accent)" }}
-              />
-              <h1 class="truncate text-[14.5px] font-semibold tracking-tight">
-                {p().name}
-              </h1>
-              <span class="rounded border border-border px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
-                {p().key}
-              </span>
-            </>
-          )}
-        </Show>
-        <div class="flex min-w-0 items-center gap-1 overflow-x-auto">
-          <span class="text-[12.5px] text-muted">·</span>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveBoard(null);
-              setViewMode("board");
-            }}
-            class={`rounded px-2 py-1 text-[12.5px] transition-colors ${
-              activeBoard() === null && view() === "board"
-                ? "bg-hover font-medium text-fg"
-                : "text-muted hover:text-fg"
-            }`}
-          >
-            Board
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("timeline")}
-            class={`rounded px-2 py-1 text-[12.5px] transition-colors ${
-              view() === "timeline"
-                ? "bg-hover font-medium text-fg"
-                : "text-muted hover:text-fg"
-            }`}
-          >
-            Timeline
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("calendar")}
-            class={`rounded px-2 py-1 text-[12.5px] transition-colors ${
-              view() === "calendar"
-                ? "bg-hover font-medium text-fg"
-                : "text-muted hover:text-fg"
-            }`}
-          >
-            Calendar
-          </button>
-          <For each={boards() ?? []}>
-            {(b) => (
-              <span class="inline-flex items-center rounded border border-transparent">
+      <ProjectHead projectId={params.projectId} project={project()} at="board" />
+      <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-4 sm:px-5">
+        <Segmented
+          label="How to show issues"
+          value={view()}
+          onChange={setViewMode}
+          options={[
+            { value: "board", label: "Board" },
+            { value: "timeline", label: "Timeline" },
+            { value: "calendar", label: "Calendar" },
+          ]}
+        />
+        <Show when={view() === "board"}>
+          <Segmented
+            label="Group cards by"
+            value={groupBy()}
+            onChange={setGroupMode}
+            options={[
+              { value: "status", label: "By status" },
+              { value: "holder", label: "By who has it" },
+            ]}
+          />
+          <SearchField
+            label="Filter issues"
+            value={filterQ()}
+            onInput={setFilterQ}
+            class="w-40"
+          />
+          <Show when={(labels() ?? []).length > 0}>
+            <select
+              aria-label="Filter by label"
+              value={filterLabel()}
+              onChange={(e) => setFilterLabel(e.currentTarget.value)}
+              class={`${inputClass} !h-9 !w-auto`}
+            >
+              <option value="">All labels</option>
+              <For each={labels()}>
+                {(l) => <option value={l.id}>{l.name}</option>}
+              </For>
+            </select>
+          </Show>
+          <div class="flex min-w-0 flex-wrap items-center gap-1">
+            <Show when={(boards() ?? []).length > 0}>
+              <For each={[{ id: null as string | null, name: "Everything" }, ...(boards() ?? [])]}>
+                {(b) => (
+                  <span
+                    class={`group inline-flex h-8 items-center rounded-md text-base font-medium transition-colors ${
+                      activeBoard() === b.id ? "bg-surface-2 text-fg" : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={activeBoard() === b.id}
+                      onClick={() => selectBoard(b.id)}
+                      class="h-full rounded-md px-2.5"
+                    >
+                      {b.name}
+                    </button>
+                    <Show when={b.id && activeBoard() === b.id}>
+                      <button
+                        type="button"
+                        aria-label={`Delete board ${b.name}`}
+                        onClick={async () => {
+                          if (
+                            !(await confirmDestructive({
+                              title: "Delete board",
+                              body: `Delete the "${b.name}" view? Issues are unaffected.`,
+                            }))
+                          )
+                            return;
+                          await api.deleteBoard(params.projectId, b.id!);
+                          selectBoard(null);
+                          refetchBoards();
+                        }}
+                        class="mr-1.5 rounded p-0.5 text-faint hover:text-bad"
+                      >
+                        <XIcon class="h-3 w-3" />
+                      </button>
+                    </Show>
+                  </span>
+                )}
+              </For>
+            </Show>
+            <Show
+              when={saving()}
+              fallback={
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveBoard(b.id);
-                    setViewMode("board");
+                    setSaving(true);
+                    queueMicrotask(() => nameEl?.focus());
                   }}
-                  class={`rounded px-2 py-1 text-[12.5px] transition-colors ${
-                    activeBoard() === b.id && view() === "board"
-                      ? "bg-hover font-medium text-fg"
-                      : "text-muted hover:text-fg"
-                  }`}
+                  class="flex h-8 items-center gap-1 rounded-md px-2 text-base text-muted transition-colors hover:bg-hover hover:text-fg"
                 >
-                  {b.name}
+                  <PlusIcon class="h-3.5 w-3.5" />
+                  Named board
                 </button>
-                <button
-                  type="button"
-                  aria-label={`Delete board ${b.name}`}
-                  onClick={async () => {
-                    if (
-                      !(await confirmDestructive({
-                        title: "Delete board",
-                        body: `Delete the "${b.name}" view? Issues are unaffected.`,
-                      }))
-                    )
-                      return;
-                    await api.deleteBoard(params.projectId, b.id);
-                    if (activeBoard() === b.id) setActiveBoard(null);
-                    refetchBoards();
+              }
+            >
+              <form
+                class="inline-flex items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveBoard();
+                }}
+              >
+                <input
+                  ref={(el) => (nameEl = el)}
+                  placeholder="Board name"
+                  aria-label="Board name"
+                  class={`${inputClass} !h-8 !w-40`}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setSaving(false);
                   }}
-                  class="rounded p-0.5 text-muted/50 opacity-0 transition-opacity hover:text-fg [span:hover>&]:opacity-100"
-                >
-                  <XIcon class="h-3 w-3" />
-                </button>
-              </span>
-            )}
-          </For>
-          <Show when={view() === "board"}>
-          <Show
-            when={saving()}
-            fallback={
-              <button
-                type="button"
-                onClick={() => {
-                  setSaving(true);
-                  queueMicrotask(() => nameEl?.focus());
-                }}
-                class="flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-muted/70 transition-colors hover:bg-hover hover:text-fg"
-              >
-                <PlusIcon class="h-3 w-3" />
-                Board
-              </button>
-            }
-          >
-            <span class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface pl-2">
-              <input
-                ref={(el) => (nameEl = el)}
-                placeholder="Board name"
-                aria-label="Board name"
-                class="w-28 bg-transparent text-[12.5px] outline-none placeholder:text-muted/60"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void saveBoard();
-                  if (e.key === "Escape") setSaving(false);
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => void saveBoard()}
-                class="h-full px-2 text-[12px] text-accent-ink hover:text-fg"
-              >
-                Save
-              </button>
-            </span>
-          </Show>
-          </Show>
-        </div>
-        <div class="flex-1" />
-        <Tip
-          text="Project settings"
-          hint="Issue lanes, linked folder, brief policy, repos and webhooks."
-          side="bottom"
+                />
+                <button type="submit" class={`${secondaryButtonClass} !h-8`}>Save</button>
+              </form>
+            </Show>
+          </div>
+        </Show>
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          class={`${primaryButtonClass} ml-auto`}
         >
-          <A
-            href={`/app/p/${params.projectId}?view=settings`}
-            aria-label="Project settings"
-            class="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <SettingsIcon class="h-4 w-4" />
-          </A>
-        </Tip>
-      </header>
+          New issue
+        </button>
+      </div>
       <div class="flex min-h-0 flex-1 flex-col">
         <Show
           when={project()}
@@ -234,20 +242,28 @@ export default function BoardPage() {
               fallback={
                 <Board
                   project={p()}
-                  filters={active()?.filters as IssueFilters | undefined}
+                  filters={activeFilters()}
+                  groupBy={groupBy()}
                 />
               }
             >
               <Match when={view() === "timeline"}>
-                <Timeline project={p()} />
+                <div class="min-h-0 flex-1 overflow-y-auto pt-5">
+                  <TimelineFeed project={p()} />
+                </div>
               </Match>
               <Match when={view() === "calendar"}>
-                <Calendar project={p()} />
+                <div class="min-h-0 flex-1 overflow-y-auto pt-5">
+                  <Calendar project={p()} />
+                </div>
               </Match>
             </Switch>
           )}
         </Show>
       </div>
+      <Show when={project()}>
+        {(p) => <NewIssueDialog project={p()} open={adding()} onOpenChange={setAdding} />}
+      </Show>
     </div>
   );
 }

@@ -9,7 +9,7 @@ import type {
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { CheckIcon, ChevronDownIcon } from "../../components/icons";
-import { ColorField, inputClass } from "../../components/ui";
+import { ColorField, inputClass, secondaryButtonClass } from "../../components/ui";
 import { api } from "../../lib/api";
 import {
   ISSUE_PRIORITIES,
@@ -21,12 +21,12 @@ import {
 } from "./meta";
 
 const triggerClass =
-  "flex h-8 w-full items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg outline-none transition-colors hover:bg-hover focus:border-accent disabled:opacity-50";
+  "flex h-9 w-full items-center justify-between gap-2 rounded-md border border-border-hi bg-surface px-3 text-base text-fg outline-none transition-colors hover:bg-surface-2 focus:border-fg disabled:opacity-50";
 const contentClass =
-  "z-50 min-w-36 rounded-md border border-border bg-surface p-1 shadow-md outline-none";
+  "z-[60] min-w-36 rounded-lg border border-border bg-surface p-1 shadow-xl outline-none";
 const itemClass =
-  "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px] outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-hover";
-const labelClass = "mb-1.5 block text-[13px] font-medium";
+  "flex cursor-default items-center gap-2 rounded-md px-2.5 py-2 text-base outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-hover";
+const labelClass = "mb-1.5 block text-base font-medium";
 
 function SelectLabel(props: { text?: string }) {
   return (
@@ -250,7 +250,7 @@ export function LabelsPicker(props: {
     }),
   );
   const [newName, setNewName] = createSignal("");
-  const [newColor, setNewColor] = createSignal("#06b6d4");
+  const [newColor, setNewColor] = createSignal("#2563eb");
   const [creating, setCreating] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -304,7 +304,7 @@ export function LabelsPicker(props: {
               <For
                 each={collection().items}
                 fallback={
-                  <p class="px-2 py-1.5 text-[13px] text-muted">
+                  <p class="px-2 py-1.5 text-base text-muted">
                     No labels yet
                   </p>
                 }
@@ -341,7 +341,7 @@ export function LabelsPicker(props: {
         <ColorField
           value={newColor()}
           onPick={setNewColor}
-          label="New label color"
+          label="New label colour"
         />
         <input
           type="text"
@@ -362,14 +362,14 @@ export function LabelsPicker(props: {
           type="button"
           onClick={() => void addLabel()}
           disabled={creating() || newName().trim().length === 0}
-          class="inline-flex h-8 shrink-0 items-center rounded-md border border-border px-2.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
+          class={secondaryButtonClass}
         >
           Add
         </button>
       </div>
       <Show when={error()}>
         {(msg) => (
-          <p class="mt-1 text-[12px] text-red-600 dark:text-red-400">{msg()}</p>
+          <p class="mt-1 text-sm text-bad">{msg()}</p>
         )}
       </Show>
     </div>

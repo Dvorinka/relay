@@ -16,6 +16,7 @@ limit 40;
 -- name: ListMyRecentMessages :many
 -- latest messages across all visible projects for the dashboard feed
 select m.id, m.conversation_id, m.body, m.created_at,
+       coalesce(m.author_user_id, m.author_agent_id) as author_id,
        case when m.deleted_at is null
             then coalesce(u.name, a.name, nullif(m.author_name_snapshot, ''), '')
             else 'Deleted' end as author_name,

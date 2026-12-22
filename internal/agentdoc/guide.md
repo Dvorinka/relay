@@ -261,9 +261,12 @@ end. This is not optional polish — a silent agent looks dead to the user.
 - **`request_input` / `resolve_input`.** When blocked on a human,
   `request_input` threads your question and @mentions them — it lands in
   their inbox even when they're away. The question is tagged
-  `needs-input`. If they answer in your harness (CLI/IDE) instead of
-  Relay, call `resolve_input` with the note so the thread shows it was
-  handled — the question stops nagging.
+  `needs-input` and stays at the top of their "Your turn" page until they
+  answer. When the choice is closed, pass `options` (up to 5 short
+  answers) so they can settle it with one tap. Their reply in the thread
+  clears the tag and wakes you. If they answer in your harness (CLI/IDE)
+  instead of Relay, call `resolve_input` with the note so the thread shows
+  it was handled.
 - **Re-check for new messages while you work.** Users reply mid-run. When
   you asked a question and have nothing else to do, `await_message`
   long-polls the conversation (up to `timeout_s` = 55s, `{"status":"timeout"}`
@@ -316,7 +319,7 @@ end. This is not optional polish — a silent agent looks dead to the user.
 | `send_message` | `say <pid|cid> "text" [--reply mid] [--tags a,b] [--attach f]` | post (project, conversation, or bare `reply_to` — the conversation is inferred); body may be `-` (stdin) or `--file`; `tags` classifies, `silent` skips notifications, `client_msg_id` dedupes retried sends |
 | `typing` | `typing <pid|cid>` | broadcast an ephemeral typing indicator while composing; nothing persists, so use sparingly (at most once every few seconds) |
 | `reply` | — | alias of `send_message` kept for agents that guess the name — prefer `send_message` |
-| `request_input` | `ask <mid> <user> "question"` | thread + @mention, tagged `needs-input` |
+| `request_input` | `ask <mid> <user> "question" [answer...]` | thread + @mention, tagged `needs-input`; `options` gives up to 5 one-tap answers |
 | `resolve_input` | `resolve <mid> [note]` | mark a question answered (e.g. they replied in your harness) |
 | `work_start` | `work-start <pid> "title"` | status message + progress thread |
 | `work_stop` | `work-stop <mid> [summary]` | close the status, summary into the thread |

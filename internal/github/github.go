@@ -93,6 +93,10 @@ func (s *Service) RegisterRoutes(g *gin.RouterGroup, pub *gin.RouterGroup) {
 	g.GET("/github/app", s.handleGetApp)
 	g.POST("/github/app/manifest", s.adminOnly, s.handleManifest)
 	g.DELETE("/github/app", s.adminOnly, s.handleDeleteApp)
+	g.GET("/settings/providers", s.handleListProviders)
+	g.PUT("/settings/providers/:provider", s.adminOnly, s.handlePutProvider)
+	g.DELETE("/settings/providers/:provider", s.adminOnly, s.handleDeleteProvider)
+	g.POST("/settings/providers/:provider/test", s.adminOnly, s.handleTestProvider)
 	g.GET("/workspaces/:id/github/installations", s.memberOnly, s.handleInstallations)
 	g.POST("/workspaces/:id/github/installations/:installId/claim", s.wsAdminOnly, s.handleClaimInstallation)
 	g.GET("/workspaces/:id/github/repos", s.memberOnly, s.handleAvailableRepos)
@@ -336,18 +340,20 @@ func (s *Service) resetClient() {
 	s.mu.Unlock()
 }
 
-// clientFor returns the source-control client responsible for a linked
+// ClientFor returns the source-control client responsible for a linked
 // repository, selected by the repo's provider column. GitHub is the reference
-// implementation; GitLab and Bitbucket are wired through PAT-backed clients.
+// implementation; GitLab and Bitbucket use encrypted DB settings or env tokens.
 func (s *Service) ClientFor(ctx context.Context, repo db.Repository) (Provider, error) {
 	switch repo.Provider {
-	case "github", "":
-		// Empty provider means a pre-0061 link — treat as GitHub.
+	case providerGitHub, "":
+		// Empty provider means a pre-0061 link - treat as GitHub.
 		return s.Client(ctx)
-	case "gitlab":
-		return NewGitLabClient(s.cfg.GitLabToken, s.cfg.GitLabBaseURL), nil
-	case "bitbucket":
-		return NewBitbucketClient(s.cfg.BitbucketToken, s.cfg.BitbucketBaseURL), nil
+	case providerGitLab, providerBitbucket:
+		cfg := s.resolveProviderConfig(ctx, repo.Provider)
+		if !cfg.enabled || cfg.token == "" {
+			return nil, fmt.Errorf("%s not configured", repo.Provider)
+		}
+		return s.newPATProvider(repo.Provider, cfg.baseURL, cfg.token)
 	default:
 		return nil, fmt.Errorf("provider %q not implemented", repo.Provider)
 	}
@@ -490,18 +496,15 @@ func (s *Service) handleClaimInstallation(c *gin.Context) {
 
 func (s *Service) handleAvailableRepos(c *gin.Context) {
 	wsID, _ := httpx.PathUUID(c, "id")
-	installs, err := s.q.ListInstallationsForWorkspace(c.Request.Context(), wsID)
-	if err != nil {
-		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
+	filter := strings.ToLower(strings.TrimSpace(c.DefaultQuery("provider", "all")))
+	if filter != "all" && filter != providerGitHub && !validGitProvider(filter) {
+		httpx.Error(c, http.StatusBadRequest, "bad_request", "provider must be all, github, gitlab or bitbucket")
 		return
 	}
-	cli, err := s.githubClient(c.Request.Context())
-	if err != nil {
-		httpx.Error(c, http.StatusBadRequest, "not_registered", "GitHub App is not registered")
-		return
-	}
+	ctx := c.Request.Context()
 	type repoOut struct {
 		InstallationID int64     `json:"installation_id"`
+		Provider       string    `json:"provider"`
 		FullName       string    `json:"full_name"`
 		Owner          string    `json:"owner"`
 		Name           string    `json:"name"`
@@ -511,35 +514,88 @@ func (s *Service) handleAvailableRepos(c *gin.Context) {
 		OwnerAvatar    string    `json:"owner_avatar,omitempty"`
 		PushedAt       time.Time `json:"pushed_at,omitempty"`
 	}
-	toOut := func(installID int64, r Repo) repoOut {
-		owner, name, _ := strings.Cut(r.FullName, "/")
-		return repoOut{installID, r.FullName, owner, name,
-			r.DefaultBranch, r.Private, r.Description, r.Owner.AvatarURL, r.PushedAt}
+	toOut := func(provider string, installID int64, r Repo) repoOut {
+		owner, name := r.FullName, r.Name
+		if i := strings.LastIndex(r.FullName, "/"); i >= 0 && i+1 < len(r.FullName) {
+			owner = r.FullName[:i]
+			name = r.FullName[i+1:]
+		}
+		return repoOut{
+			InstallationID: installID, Provider: provider,
+			FullName: r.FullName, Owner: owner, Name: name,
+			DefaultBranch: r.DefaultBranch, Private: r.Private,
+			Description: r.Description, OwnerAvatar: r.Owner.AvatarURL,
+			PushedAt: r.PushedAt,
+		}
 	}
 	var repos []repoOut
-	if cli.IsPAT() {
-		list, err := cli.ListViewerRepos(c.Request.Context())
-		if err != nil {
-			httpx.Error(c, http.StatusBadGateway, "github_error", "could not list repositories")
-			return
+	configured := 0
+
+	if filter == "all" || filter == providerGitHub {
+		if cli, err := s.githubClient(ctx); err == nil {
+			configured++
+			if cli.IsPAT() {
+				if list, lerr := cli.ListViewerRepos(ctx); lerr != nil {
+					if filter == providerGitHub {
+						httpx.Error(c, http.StatusBadGateway, "github_error", "could not list repositories")
+						return
+					}
+					s.log.Warn("list viewer repos", zap.String("provider", providerGitHub), zap.Error(lerr))
+				} else {
+					for _, r := range list {
+						repos = append(repos, toOut(providerGitHub, 0, r))
+					}
+				}
+			} else if installs, ierr := s.q.ListInstallationsForWorkspace(ctx, wsID); ierr == nil {
+				for _, in := range installs {
+					list, lerr := cli.ListInstallationRepos(ctx, in.InstallationID)
+					if lerr != nil {
+						s.log.Warn("list installation repos", zap.Int64("install", in.InstallationID), zap.Error(lerr))
+						continue
+					}
+					for _, r := range list {
+						repos = append(repos, toOut(providerGitHub, in.InstallationID, r))
+					}
+				}
+			} else {
+				httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
+				return
+			}
 		}
-		for _, r := range list {
-			repos = append(repos, toOut(0, r))
-		}
-		c.JSON(http.StatusOK, gin.H{"repos": repos})
-		return
 	}
-	for _, in := range installs {
-		list, err := cli.ListInstallationRepos(c.Request.Context(), in.InstallationID)
+
+	for _, prov := range []string{providerGitLab, providerBitbucket} {
+		if filter != "all" && filter != prov {
+			continue
+		}
+		cfg := s.resolveProviderConfig(ctx, prov)
+		if !cfg.enabled || cfg.token == "" {
+			continue
+		}
+		cli, err := s.newPATProvider(prov, cfg.baseURL, cfg.token)
 		if err != nil {
-			s.log.Warn("list installation repos", zap.Int64("install", in.InstallationID), zap.Error(err))
+			continue
+		}
+		configured++
+		list, err := cli.ListViewerRepos(ctx)
+		if err != nil {
+			if filter == prov {
+				httpx.Error(c, http.StatusBadGateway, "provider_error", "could not list "+prov+" repositories")
+				return
+			}
+			s.log.Warn("list viewer repos", zap.String("provider", prov), zap.Error(err))
 			continue
 		}
 		for _, r := range list {
-			repos = append(repos, toOut(in.InstallationID, r))
+			repos = append(repos, toOut(prov, 0, r))
 		}
 	}
-	// installation/repos has no sort parameter — newest push first here
+
+	if configured == 0 {
+		httpx.Error(c, http.StatusBadRequest, "not_registered", "no git provider is connected")
+		return
+	}
+	// installation/repos and merged multi-provider results sort newest push first
 	sort.Slice(repos, func(i, j int) bool { return repos[i].PushedAt.After(repos[j].PushedAt) })
 	c.JSON(http.StatusOK, gin.H{"repos": repos})
 }
@@ -553,18 +609,9 @@ func (s *Service) handleProjectRepos(c *gin.Context) {
 	}
 	out := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, repoJSON(r))
+		out = append(out, s.repoJSON(c.Request.Context(), r))
 	}
 	c.JSON(http.StatusOK, gin.H{"repos": out})
-}
-
-func repoJSON(r db.Repository) gin.H {
-	return gin.H{
-		"id": r.ID, "owner": r.Owner, "name": r.Name,
-		"full_name": r.Owner + "/" + r.Name, "default_branch": r.DefaultBranch,
-		"installation_id": r.InstallationID, "provider": r.Provider,
-		"url": "https://github.com/" + r.Owner + "/" + r.Name,
-	}
 }
 
 func (s *Service) handleLinkRepo(c *gin.Context) {
@@ -582,22 +629,32 @@ func (s *Service) handleLinkRepo(c *gin.Context) {
 	if req.DefaultBranch == "" {
 		req.DefaultBranch = "main"
 	}
-	provider := req.Provider
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
 	if provider == "" {
-		provider = "github" // pre-0061 links and new links default to GitHub
+		provider = providerGitHub // pre-0061 links and new links default to GitHub
+	}
+	if provider != providerGitHub && !validGitProvider(provider) {
+		httpx.Error(c, http.StatusBadRequest, "bad_request", "provider must be github, gitlab or bitbucket")
+		return
 	}
 	if req.InstallationID == 0 {
-		// Personal-token modes (GITHUB_TOKEN or local `gh`) have no real
-		// installation — a synthetic id-0 row groups their repo links.
-		cli, cerr := s.githubClient(c.Request.Context())
-		if cerr != nil || !cli.IsPAT() {
-			httpx.Error(c, http.StatusBadRequest, "bad_request", "unknown installation")
-			return
+		// Personal-token modes (GITHUB_TOKEN, local `gh`, GitLab, Bitbucket) have
+		// no installation - a synthetic id-0 row groups their repo links.
+		// ponytail: installation_id=0 is globally unique; multi-tenant PAT links share the first workspace owner.
+		if provider == providerGitHub {
+			cli, cerr := s.githubClient(c.Request.Context())
+			if cerr != nil || !cli.IsPAT() {
+				httpx.Error(c, http.StatusBadRequest, "bad_request", "unknown installation")
+				return
+			}
+		} else {
+			cfg := s.resolveProviderConfig(c.Request.Context(), provider)
+			if !cfg.enabled || cfg.token == "" {
+				httpx.Error(c, http.StatusBadRequest, "not_registered", provider+" is not configured")
+				return
+			}
 		}
-		if _, err := s.q.UpsertInstallation(c.Request.Context(), db.UpsertInstallationParams{
-			WorkspaceID: p.WorkspaceID, InstallationID: 0,
-			AccountLogin: "(token)", AccountType: "Token",
-		}); err != nil {
+		if err := s.ensureZeroInstallation(c.Request.Context(), p.WorkspaceID); err != nil {
 			s.log.Error("upsert token installation", zap.Error(err))
 			httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 			return
@@ -623,7 +680,7 @@ func (s *Service) handleLinkRepo(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	c.JSON(http.StatusCreated, repoJSON(row))
+	c.JSON(http.StatusCreated, s.repoJSON(c.Request.Context(), row))
 }
 
 func (s *Service) handleUnlinkRepo(c *gin.Context) {
@@ -669,7 +726,7 @@ func (s *Service) handleDevelopment(c *gin.Context) {
 	}
 	panels := make([]repoPanel, 0, len(repos))
 	for _, r := range repos {
-		panel := repoPanel{Repo: repoJSON(r), Issues: []gin.H{}, PRs: []gin.H{}, Commits: []gin.H{}}
+		panel := repoPanel{Repo: s.repoJSON(c.Request.Context(), r), Issues: []gin.H{}, PRs: []gin.H{}, Commits: []gin.H{}}
 		cli, cliErr := s.ClientFor(c.Request.Context(), r)
 		if cliErr != nil {
 			panel.Error = cliErr.Error()
@@ -870,7 +927,7 @@ func (s *Service) handlePullDetail(c *gin.Context) {
 			"teams":      teams,
 			"merged_by":  mergedBy,
 			"created_at": pr.CreatedAt, "updated_at": pr.UpdatedAt,
-			"repo": repoJSON(repo),
+			"repo": s.repoJSON(c.Request.Context(), repo),
 		},
 		"files":           outFiles,
 		"commits":         outCommits,
@@ -1244,7 +1301,7 @@ func (s *Service) handleIssueDetail(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"issue":    issue,
 		"comments": outComments,
-		"repo":     repoJSON(repo),
+		"repo":     s.repoJSON(c.Request.Context(), repo),
 	})
 }
 
@@ -1596,9 +1653,10 @@ func (s *Service) handleWorkspacePulls(c *gin.Context) {
 			"project_id":   r.ProjectID.String(),
 			"project_name": r.ProjectName,
 			"project_key":  r.ProjectKey,
-			"repo": repoJSON(db.Repository{
+			"repo": s.repoJSON(c.Request.Context(), db.Repository{
 				ID: r.ID, Owner: r.Owner, Name: r.Name,
 				DefaultBranch: r.DefaultBranch, InstallationID: r.InstallationID,
+				Provider: r.Provider,
 			}),
 			"pulls": pulls[i],
 		})
@@ -1724,9 +1782,10 @@ func (s *Service) handleWorkspaceIssues(c *gin.Context) {
 			"project_id":   r.ProjectID.String(),
 			"project_name": r.ProjectName,
 			"project_key":  r.ProjectKey,
-			"repo": repoJSON(db.Repository{
+			"repo": s.repoJSON(c.Request.Context(), db.Repository{
 				ID: r.ID, Owner: r.Owner, Name: r.Name,
 				DefaultBranch: r.DefaultBranch, InstallationID: r.InstallationID,
+				Provider: r.Provider,
 			}),
 			"issues": issues[i],
 		})
@@ -1817,7 +1876,7 @@ func (s *Service) handleCommitDetail(c *gin.Context) {
 			"sha": d.SHA, "message": d.Commit.Message, "url": d.HTMLURL,
 			"author": d.Commit.Author.Name, "date": d.Commit.Author.Date,
 			"additions": d.Stats.Additions, "deletions": d.Stats.Deletions,
-			"repo": repoJSON(repo),
+			"repo": s.repoJSON(c.Request.Context(), repo),
 		},
 		"files":  outFiles,
 		"checks": outChecks,
@@ -2180,6 +2239,7 @@ func pgTime(t time.Time) pgtype.Timestamptz {
 // any mirrored field moved — reconcile leans on `changed` to broadcast
 // real diffs only, and skipping no-op writes keeps updated_at honest.
 func (s *Service) upsertGitHub(ctx context.Context, repo db.Repository, in importItem) (pgtype.UUID, bool, bool, error) {
+	in.title = mirrorTitle(in.title, in.kind, in.number)
 	existing, err := s.q.FindIssueByGitHub(ctx, db.FindIssueByGitHubParams{
 		RepoID: repo.ID, Number: pgtype.Int4{Int32: int32(in.number), Valid: true},
 	})
@@ -2381,17 +2441,16 @@ func (s *Service) handleImport(c *gin.Context) {
 		repos = found
 	}
 
-	cli, err := s.Client(c.Request.Context())
-	if err != nil {
-		httpx.Error(c, http.StatusServiceUnavailable, "github_unavailable", "GitHub is not configured")
-		return
-	}
-
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
 	defer cancel()
 
 	results := make([]gin.H, 0, len(repos))
 	for _, r := range repos {
+		cli, cerr := s.ClientFor(ctx, r)
+		if cerr != nil {
+			results = append(results, gin.H{"repo": r.Owner + "/" + r.Name, "error": cerr.Error()})
+			continue
+		}
 		res := s.importRepo(ctx, cli, r)
 		res["repo"] = r.Owner + "/" + r.Name
 		results = append(results, res)
@@ -2509,16 +2568,16 @@ func (s *Service) StartReconcile(ctx context.Context) {
 func (s *Service) ReconcileAll(ctx context.Context) {
 	s.reconcileMu.Lock()
 	defer s.reconcileMu.Unlock()
-	cli, err := s.githubClient(ctx)
-	if err != nil {
-		return // GitHub not configured — nothing to reconcile against
-	}
 	repos, err := s.q.ListAllRepos(ctx)
 	if err != nil {
 		s.log.Warn("reconcile repos", zap.Error(err))
 		return
 	}
 	for _, r := range repos {
+		cli, err := s.ClientFor(ctx, r)
+		if err != nil {
+			continue // provider not configured on this instance
+		}
 		s.reconcileRepo(ctx, cli, r)
 	}
 }
@@ -2526,7 +2585,7 @@ func (s *Service) ReconcileAll(ctx context.Context) {
 // reconcileRepo re-upserts a repo's recently-touched issues and PRs. Only
 // rows that actually moved get written and broadcast — a sweep must not
 // churn updated_at or spam clients over untouched mirrors.
-func (s *Service) reconcileRepo(ctx context.Context, cli *Client, repo db.Repository) {
+func (s *Service) reconcileRepo(ctx context.Context, cli Provider, repo db.Repository) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	full := repo.Owner + "/" + repo.Name
@@ -2784,9 +2843,9 @@ func (s *Service) handleRepoFile(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, "bad_request", "path required")
 		return
 	}
-	client, err := s.Client(c.Request.Context())
+	client, err := s.ClientFor(c.Request.Context(), repo)
 	if err != nil {
-		httpx.Error(c, http.StatusServiceUnavailable, "github_unavailable", "github app not configured")
+		httpx.Error(c, http.StatusServiceUnavailable, "provider_unavailable", "source-control provider not configured")
 		return
 	}
 	content, size, err := client.RepoFile(c.Request.Context(),

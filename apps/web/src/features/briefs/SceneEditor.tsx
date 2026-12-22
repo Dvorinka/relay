@@ -35,7 +35,7 @@ export function SceneEditor(props: {
       });
       setReady(true);
     } catch {
-      setErr("Could not load the editor.");
+      setErr("The editor did not open. Close it and try again.");
     }
   });
   onCleanup(() => canvas?.unmount());
@@ -58,7 +58,7 @@ export function SceneEditor(props: {
         files: d.files,
       });
     } catch {
-      setErr("Save failed — try again.");
+      setErr("That did not save. Try again.");
     } finally {
       setSaving(false);
     }
@@ -75,20 +75,20 @@ export function SceneEditor(props: {
       <div class="flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
         <div class="flex items-center justify-between border-b border-border px-4 py-2.5">
           <div class="min-w-0">
-            <h3 class="truncate text-[14px] font-semibold">
-              Edit — {props.title}
+            <h3 class="truncate font-display text-lg font-semibold leading-tight">
+              {props.title}
             </h3>
-            <p class="text-[11px] text-muted">
+            <p class="text-sm text-muted">
               {props.hint ??
-                "Full Excalidraw canvas. Agents read and revise the same scene."}
+                "Agents can read and change this drawing too."}
             </p>
           </div>
           <div class="flex items-center gap-2">
             <Show when={err()}>
-              <span class="text-[12px] text-red-500">{err()}</span>
+              <span class="text-sm text-bad">{err()}</span>
             </Show>
             <Show when={dirty()}>
-              <span class="text-[11px] text-muted">unsaved changes</span>
+              <span class="text-sm text-muted">Not saved yet</span>
             </Show>
             <button
               type="button"
@@ -96,13 +96,13 @@ export function SceneEditor(props: {
               disabled={saving() || !ready()}
               class={primaryButtonClass}
             >
-              {saving() ? "Saving…" : (props.saveLabel ?? "Save")}
+              {saving() ? "Saving" : (props.saveLabel ?? "Save")}
             </button>
             <button
               type="button"
               onClick={props.onClose}
               aria-label="Close editor"
-              class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
+              class="grid h-9 w-9 place-items-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
             >
               <XIcon class="h-4 w-4" />
             </button>
@@ -110,8 +110,8 @@ export function SceneEditor(props: {
         </div>
         <div class="relative min-h-0 flex-1">
           <Show when={!ready()}>
-            <p class="absolute inset-0 grid place-items-center text-[13px] text-muted">
-              Loading editor…
+            <p class="absolute inset-0 grid place-items-center text-base text-muted">
+              Opening the editor
             </p>
           </Show>
           <div ref={(el) => (host = el)} class="absolute inset-0" />

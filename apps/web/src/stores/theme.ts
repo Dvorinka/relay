@@ -1,56 +1,91 @@
 import { createSignal } from "solid-js";
 
-type Theme = "dark" | "light";
+export type ThemePref = "system" | "light" | "dark";
+export type Theme = "dark" | "light";
+export type Density = "comfortable" | "compact";
 
-const stored = localStorage.getItem("relay.theme");
-const initial: Theme =
-  stored === "light" || stored === "dark"
-    ? stored
-    : window.matchMedia("(prefers-color-scheme: light)").matches
-      ? "light"
-      : "dark";
+const THEME_KEY = "relay.theme";
+const DENSITY_KEY = "relay.density";
 
-const [theme, setThemeSignal] = createSignal<Theme>(initial);
+function systemTheme(): Theme {
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function readThemePref(): ThemePref {
+  const stored = localStorage.getItem(THEME_KEY);
+  return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
+}
+
+function resolveTheme(pref: ThemePref): Theme {
+  return pref === "system" ? systemTheme() : pref;
+}
+
+const initialPref = readThemePref();
+const [themePref, setThemePrefSignal] = createSignal<ThemePref>(initialPref);
+const [theme, setThemeSignal] = createSignal<Theme>(resolveTheme(initialPref));
 
 function apply(t: Theme) {
   document.documentElement.classList.toggle("dark", t === "dark");
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", t === "dark" ? "#0a0a0b" : "#fafaf8");
+    ?.setAttribute("content", t === "dark" ? "#2b2c31" : "#101318");
 }
 
 export function useTheme() {
-  return { theme };
+  return { theme, themePref };
+}
+
+export function setThemePref(pref: ThemePref) {
+  setThemePrefSignal(pref);
+  localStorage.setItem(THEME_KEY, pref);
+  const resolved = resolveTheme(pref);
+  setThemeSignal(resolved);
+  apply(resolved);
 }
 
 export function toggleTheme() {
-  const next = theme() === "dark" ? "light" : "dark";
-  setThemeSignal(next);
-  localStorage.setItem("relay.theme", next);
-  apply(next);
-  applyAccent(); // accent-soft mix is theme-dependent
+  const next: Theme = theme() === "dark" ? "light" : "dark";
+  setThemePref(next);
 }
 
-// --- accent ---
-// The accent is the brand color, not a preference — cyan everywhere.
-
-export const BRAND_ACCENT = "#06b6d4";
-const BRAND_ACCENT_INK = "#0891b2";
-
-function applyAccent() {
-  const el = document.documentElement;
-  el.style.setProperty("--accent", BRAND_ACCENT);
-  el.style.setProperty("--accent-ink", BRAND_ACCENT_INK);
-  el.style.setProperty(
-    "--accent-soft",
-    `color-mix(in srgb, ${BRAND_ACCENT} ${theme() === "dark" ? 14 : 10}%, transparent)`,
-  );
-}
+// Track OS appearance live while set to "system".
+const media = window.matchMedia("(prefers-color-scheme: dark)");
+const onMediaChange = () => {
+  if (themePref() !== "system") return;
+  const resolved = systemTheme();
+  setThemeSignal(resolved);
+  apply(resolved);
+};
+media.addEventListener("change", onMediaChange);
 
 // apply once at module load - index.html defaults to .dark
-apply(initial);
-applyAccent();
-localStorage.removeItem("relay.accent"); // dropped pref — brand is fixed
+apply(theme());
+localStorage.removeItem("relay.accent"); // dropped pref - brand is fixed
+
+// --- spacing density ---
+
+function readDensity(): Density {
+  return localStorage.getItem(DENSITY_KEY) === "compact" ? "compact" : "comfortable";
+}
+
+const initialDensity = readDensity();
+const [density, setDensitySignal] = createSignal<Density>(initialDensity);
+
+function applyDensity(d: Density) {
+  document.documentElement.dataset.density = d;
+}
+
+export function useDensity() {
+  return { density };
+}
+
+export function setDensity(d: Density) {
+  setDensitySignal(d);
+  localStorage.setItem(DENSITY_KEY, d);
+  applyDensity(d);
+}
+
+applyDensity(initialDensity);
 
 // --- chat layout ---
 // "grouped" = left-aligned Discord-style rows (default). "bubbles" =

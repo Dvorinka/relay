@@ -73,6 +73,7 @@ func (s *Service) RegisterRoutes(priv gin.IRoutes) {
 	priv.GET("/events", s.handleStream)
 	priv.GET("/me/unread", s.handleUnread)
 	priv.GET("/me/mentions", s.handleMentions)
+	priv.GET("/me/questions", s.handleQuestions)
 	priv.GET("/me/activity", s.handleActivity)
 	priv.GET("/me/presence", s.handlePresence)
 	priv.GET("/projects/:id/presence", s.handleProjectPresence)
@@ -621,6 +622,56 @@ func (s *Service) handleMentions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"mentions": out})
 }
 
+// handleQuestions lists what agents asked the caller through request_input
+// and are still waiting on, longest wait first.
+func (s *Service) handleQuestions(c *gin.Context) {
+	rows, err := s.q.OpenQuestionsForUser(c.Request.Context(), auth.CurrentUser(c).ID)
+	if err != nil {
+		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	out := make([]gin.H, 0, len(rows))
+	for _, m := range rows {
+		var avatar any
+		if m.AuthorAvatar.Valid && m.AuthorAvatar.String != "" {
+			avatar = "/api/files/" + m.AuthorAvatar.String
+		}
+		var meta struct {
+			Options []string `json:"options"`
+		}
+		if len(m.Meta) > 0 {
+			_ = json.Unmarshal(m.Meta, &meta)
+		}
+		if meta.Options == nil {
+			meta.Options = []string{}
+		}
+		item := gin.H{
+			"id":                m.ID.String(),
+			"body":              m.Body,
+			"options":           meta.Options,
+			"created_at":        m.CreatedAt.Time,
+			"project_id":        m.ProjectID.String(),
+			"conversation_id":   m.ConversationID.String(),
+			"conversation_kind": m.ConversationKind,
+			"agent": gin.H{
+				"id": m.AuthorAgentID.String(), "name": m.AuthorName, "avatar_url": avatar,
+			},
+		}
+		if m.ConversationKind == "thread" && m.ParentMessageID.Valid {
+			item["parent_message_id"] = m.ParentMessageID.String()
+			item["parent_conversation_id"] = m.ParentConversationID.String()
+		}
+		if m.IssueID.Valid {
+			item["issue_id"] = m.IssueID.String()
+		}
+		if m.ContextBody != "" {
+			item["context"] = gin.H{"author": m.ContextAuthor, "body": m.ContextBody}
+		}
+		out = append(out, item)
+	}
+	c.JSON(http.StatusOK, gin.H{"questions": out})
+}
+
 // handleActivity powers the projects dashboard: open issues and GitHub PRs
 // plus the latest messages across every project the user can see — one call,
 // no per-project fan-out.
@@ -649,6 +700,10 @@ func (s *Service) handleActivity(c *gin.Context) {
 	msgs := []gin.H{}
 	if rows, err := s.q.ListMyRecentMessages(ctx, user.ID); err == nil {
 		for _, m := range rows {
+			author := gin.H{"name": m.AuthorName, "kind": m.AuthorKind}
+			if m.AuthorID.Valid {
+				author["id"] = m.AuthorID.String()
+			}
 			msgs = append(msgs, gin.H{
 				"id": m.ID.String(), "body": m.Body,
 				"created_at":        m.CreatedAt.Time,
@@ -656,7 +711,7 @@ func (s *Service) handleActivity(c *gin.Context) {
 				"conversation_kind": m.ConversationKind,
 				"project_id":        m.ProjectID.String(),
 				"project_key":       m.ProjectKey, "project_name": m.ProjectName,
-				"author": gin.H{"name": m.AuthorName, "kind": m.AuthorKind},
+				"author": author,
 			})
 		}
 	}

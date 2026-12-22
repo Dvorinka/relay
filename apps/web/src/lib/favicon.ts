@@ -48,10 +48,10 @@ function draw(count: number) {
   ctx.fillStyle = accent;
   ctx.fill();
   ctx.lineWidth = 3;
-  ctx.strokeStyle = "#0a0a0b";
+  ctx.strokeStyle = "#101318";
   ctx.stroke();
   if (count > 1) {
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = "#101318";
     ctx.font = "bold 22px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";

@@ -52,6 +52,7 @@ export function messagePreview(body: string): string {
   return body
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/@(?:agent|user):/g, "@")
     .replace(/[*_~`#>]+/g, "")
     .replace(/\s+/g, " ")
     .trim();

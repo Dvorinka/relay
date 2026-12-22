@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import { ApiClientError } from "@relay/api-client";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { ChevronLeftIcon } from "../../components/icons";
 import { FormError, Spinner } from "../../components/ui";
 import {
   browserAuth,
@@ -17,6 +18,7 @@ import {
   AuthLayout,
   authButtonClass,
   authInputClass,
+  authQuietClass,
 } from "./AuthLayout";
 
 export default function Login() {
@@ -94,7 +96,7 @@ export default function Login() {
     }
     if (!url) {
       setShowServer(true);
-      setError("Enter the server URL first");
+      setError("Enter the server address first.");
       return;
     }
     setError(null);
@@ -130,9 +132,9 @@ export default function Login() {
       setError(
         err instanceof ApiClientError
           ? err.status === 401
-            ? "Invalid email or password"
+            ? "That email and password do not match."
             : err.message
-          : "Can't reach that server — check the URL or try again shortly",
+          : "That server did not answer. Check the address, or try again in a moment.",
       );
     } finally {
       setPending(false);
@@ -141,17 +143,15 @@ export default function Login() {
 
   return (
     <AuthLayout
-      title={showChoice() ? "How do you want to use Relay?" : "Welcome back"}
-      subtitle={
-        showChoice() ? undefined : "Sign in to continue to Relay"
-      }
+      title={showChoice() ? "Where should your work live?" : "Sign in"}
+      subtitle={showChoice() ? "You can change this later in Settings." : undefined}
       footer={
         showChoice() ? undefined : (
           <>
             New here?{" "}
             <A
               href="/register"
-              class="text-fg underline-offset-2 hover:underline"
+              class="link font-semibold"
             >
               Create an account
             </A>
@@ -172,10 +172,11 @@ export default function Login() {
         <Show when={altPaths() && !net.serverUrl()}>
           <button
             type="button"
-            class="mb-4 text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline"
+            class="link mb-5 inline-flex items-center gap-1.5 text-base font-semibold"
             onClick={() => setChoseServer(false)}
           >
-            ← All options
+            <ChevronLeftIcon class="h-4 w-4" />
+            All options
           </button>
         </Show>
         <form onSubmit={onSubmit} class="flex flex-col gap-5">
@@ -202,22 +203,22 @@ export default function Login() {
             <Show when={altPaths()} fallback={<span />}>
               <button
                 type="button"
-                class="text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline"
+                class="link text-base"
                 onClick={() => setShowServer((v) => !v)}
               >
-                {showServer() ? "This server" : "Different server"}
+                {showServer() ? "Use this server" : "Use another server"}
               </button>
             </Show>
             <A
               href="/forgot"
-              class="text-[13px] text-accent underline-offset-2 hover:underline"
+              class="link text-base"
             >
               Forgot password?
             </A>
           </div>
         </div>
         <Show when={showServer()}>
-          <AuthField label="Server URL">
+          <AuthField label="Server address">
             <input
               type="url"
               name="server_url"
@@ -234,35 +235,35 @@ export default function Login() {
           disabled={pending()}
           class={authButtonClass}
         >
-          {pending() ? "Signing in..." : "Sign in"}
+          {pending() ? "Signing in" : "Sign in"}
         </button>
       </form>
       <Show when={isDesktop()}>
-        <div class="mt-5 border-t border-border pt-4">
+        <div class="mt-3">
           <Show
             when={!browserPending()}
             fallback={
-              <div class="flex items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2.5">
+              <div class="flex h-12 items-center gap-3 rounded-lg bg-sunken px-4">
                 <Spinner class="h-3.5 w-3.5" />
-                <p class="flex-1 text-[12.5px] text-muted">
-                  Waiting for approval in your browser…
+                <p class="flex-1 text-base">
+                  Approve this in your browser
                 </p>
                 <button
                   type="button"
-                  class="text-[12px] text-muted underline-offset-2 hover:text-fg hover:underline"
+                  class="link text-base font-semibold"
                   onClick={stopBrowserAuth}
                 >
-                  cancel
+                  Cancel
                 </button>
               </div>
             }
           >
             <button
               type="button"
-              class="w-full rounded-md border border-border bg-surface px-3 py-2 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+              class={authQuietClass}
               onClick={() => void startBrowserAuth()}
             >
-              Sign in via browser — approve in your default browser
+              Sign in with your browser
             </button>
           </Show>
         </div>
@@ -271,10 +272,10 @@ export default function Login() {
           <div class="mt-3">
             <button
               type="button"
-              class="w-full rounded-md border border-border bg-surface px-3 py-2 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+              class={authQuietClass}
               onClick={() => session.enterLocal()}
             >
-              Work locally on this device — no server needed
+              Work on this device only
             </button>
           </div>
         </Show>

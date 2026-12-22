@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import { ApiClientError } from "@relay/api-client";
 import { createSignal, Show } from "solid-js";
+import { ChevronLeftIcon } from "../../components/icons";
 import { FormError } from "../../components/ui";
 import { isDesktop, isMobileShell } from "../../lib/desktop";
 import { net } from "../../lib/net";
@@ -45,7 +46,7 @@ export default function Register() {
       setError(
         err instanceof ApiClientError
           ? err.message
-          : "Registration failed",
+          : "That server did not answer. Check the address, or try again in a moment.",
       );
     } finally {
       setPending(false);
@@ -54,13 +55,17 @@ export default function Register() {
 
   return (
     <AuthLayout
-      title={showChoice() ? "How do you want to use Relay?" : "Create an account"}
-      subtitle={showChoice() ? undefined : "Join your Relay workspace"}
+      title={showChoice() ? "Where should your work live?" : "Create an account"}
+      subtitle={
+        showChoice()
+          ? "You can change this later in Settings."
+          : "Invited to a workspace? Use the address the invite was sent to."
+      }
       footer={
         showChoice() ? undefined : (
           <>
             Already have an account?{" "}
-            <A href="/login" class="text-fg underline-offset-2 hover:underline">
+            <A href="/login" class="link font-semibold">
               Sign in
             </A>
           </>
@@ -83,15 +88,16 @@ export default function Register() {
         <Show when={altPaths() && !net.serverUrl()}>
           <button
             type="button"
-            class="mb-4 text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline"
+            class="link mb-5 inline-flex items-center gap-1.5 text-base font-semibold"
             onClick={() => setChoseServer(false)}
           >
-            ← All options
+            <ChevronLeftIcon class="h-4 w-4" />
+            All options
           </button>
         </Show>
         <form onSubmit={onSubmit} class="flex flex-col gap-5">
           <Show when={altPaths()}>
-            <AuthField label="Server URL">
+            <AuthField label="Server address">
               <input
                 type="url"
                 name="server_url"
@@ -132,7 +138,7 @@ export default function Register() {
           </AuthField>
           <FormError message={error()} />
           <button type="submit" disabled={pending()} class={authButtonClass}>
-            {pending() ? "Creating account..." : "Create account"}
+            {pending() ? "Creating account" : "Create account"}
           </button>
         </form>
       </Show>

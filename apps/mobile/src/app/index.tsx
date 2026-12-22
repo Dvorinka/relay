@@ -32,6 +32,7 @@ import {
   loadSessionToken,
   saveSessionToken,
 } from "../lib/relay";
+import { C, display, sans, strong } from "../lib/theme";
 
 // Relay on mobile is the server's web UI in a WebView — same screens, same
 // fixes, zero duplicated client code. This file is only a shell: remember
@@ -97,6 +98,8 @@ function notifyBridge(granted: boolean): string {
 // Every page load pushes the web session token to native so the share sheet
 // and download fallback can call REST endpoints with the same auth the SPA
 // uses. Empty after sign-out — stored accordingly.
+// It also reports the page's own colours, so the strips behind the status bar
+// and the gesture bar belong to the app in light and dark.
 // Also wires edge-swipe navigation: a right-swipe starting inside the left
 // 28px of the screen goes back, the mirror on the right edge goes forward —
 // hardware back already exists, this is the expected phone gesture.
@@ -106,6 +109,20 @@ try {
     type: "token", token: localStorage.getItem("relay.token") || ""
   }));
 } catch (e) {}
+if (!window.__rnChrome) {
+  window.__rnChrome = function () {
+    var meta = document.querySelector('meta[name="theme-color"]');
+    window.ReactNativeWebView.postMessage(JSON.stringify({
+      type: "chrome",
+      top: meta ? meta.content : "",
+      bottom: getComputedStyle(document.body).backgroundColor
+    }));
+  };
+  new MutationObserver(window.__rnChrome).observe(document.documentElement, {
+    attributes: true, attributeFilter: ["class"]
+  });
+  window.__rnChrome();
+}
 if (!window.__rnSwipeNav) {
   window.__rnSwipeNav = true;
   var sx = 0, sy = 0, edge = 0;
@@ -149,19 +166,15 @@ try {
 `;
 }
 
+// Only plain opaque colours: anything else keeps the ink.
+function solid(v: string | undefined): string {
+  return v && /^(#[0-9a-f]{6}|rgb\([\d, ]+\))$/i.test(v) ? v : C.bg;
+}
+
 function toast(msg: string) {
   if (Platform.OS === "android") ToastAndroid.show(msg, ToastAndroid.SHORT);
   else Alert.alert(msg);
 }
-
-const C = {
-  bg: "#0a0a0b",
-  surface: "#131416",
-  border: "#232427",
-  text: "#e9e9eb",
-  muted: "#9c9fa7",
-  accent: "#06b6d4",
-};
 
 // normalizeServer accepts "relay.example.com" or a full URL and returns the
 // origin the WebView should load. Empty/invalid input gets a null.
@@ -206,6 +219,7 @@ export default function Shell() {
   const [canGoForward, setCanGoForward] = useState(false);
   const [failed, setFailed] = useState(false);
   const [notifyGranted, setNotifyGranted] = useState(false);
+  const [chrome, setChrome] = useState({ top: C.bg, bottom: C.bg });
   // Cold-start local mode: bundled single-file SPA loaded on demand.
   const [localMode, setLocalMode] = useState(false);
   const [localHtml, setLocalHtml] = useState<string | null>(null);
@@ -235,6 +249,8 @@ export default function Shell() {
       body?: string;
       id?: string;
       token?: string;
+      top?: string;
+      bottom?: string;
     };
     try {
       m = JSON.parse(e.nativeEvent.data);
@@ -243,6 +259,10 @@ export default function Shell() {
     }
     if (m.type === "token") {
       void saveSessionToken(m.token || null);
+      return;
+    }
+    if (m.type === "chrome") {
+      setChrome({ top: solid(m.top), bottom: solid(m.bottom) });
       return;
     }
     if (m.type === "nav-back") {
@@ -415,7 +435,7 @@ export default function Shell() {
   if (!ready) {
     return (
       <View style={[styles.fill, styles.center]}>
-        <ActivityIndicator color={C.accent} size="large" />
+        <ActivityIndicator color={C.text} size="large" />
       </View>
     );
   }
@@ -427,12 +447,8 @@ export default function Shell() {
   const host = new URL(server).host;
 
   return (
-    <View
-      style={[
-        styles.fill,
-        { paddingTop: insets.top, paddingBottom: insets.bottom },
-      ]}
-    >
+    <View style={styles.fill}>
+      <View style={{ height: insets.top, backgroundColor: failed ? C.bg : chrome.top }} />
       <WebView
         ref={web}
         source={source}
@@ -490,27 +506,27 @@ export default function Shell() {
         }}
         renderLoading={() => (
           <View style={[styles.fill, styles.center, styles.overlay]}>
-            <ActivityIndicator color={C.accent} size="large" />
+            <ActivityIndicator color={C.text} size="large" />
           </View>
         )}
         startInLoadingState
       />
+      <View style={{ height: insets.bottom, backgroundColor: failed ? C.bg : chrome.bottom }} />
       {failed && (
-        <View style={[styles.overlay, styles.center, styles.fill]}>
-          <Text style={styles.errTitle}>Cannot reach {host}</Text>
-          <Text style={styles.errText}>
-            The server is not responding. Retrying automatically — the app
-            reconnects on its own when it is back, or work locally on this
-            device meanwhile.
+        <View style={[styles.overlay, styles.down]}>
+          <Text style={styles.title}>Can{"\u2019"}t reach your server</Text>
+          <Text style={styles.subtitle}>
+            {host} is not answering. Relay tries again every 15 seconds and
+            opens by itself when the server is back.
           </Text>
           <Pressable
-            style={styles.errBtn}
+            style={styles.connectBtn}
             onPress={() => {
               setFailed(false);
               web.current?.reload();
             }}
           >
-            <Text style={styles.errBtnText}>Retry</Text>
+            <Text style={styles.connectBtnText}>Try again now</Text>
           </Pressable>
           <Pressable
             style={styles.errBtn}
@@ -518,7 +534,7 @@ export default function Shell() {
             disabled={localBusy}
           >
             <Text style={styles.errBtnText}>
-              {localBusy ? "Loading…" : "Work locally — this device"}
+              {localBusy ? "Opening..." : "Work on this device for now"}
             </Text>
           </Pressable>
           <Pressable
@@ -531,7 +547,7 @@ export default function Shell() {
               })
             }
           >
-            <Text style={styles.errBtnText}>Change server</Text>
+            <Text style={styles.errBtnText}>Use another server</Text>
           </Pressable>
         </View>
       )}
@@ -583,14 +599,17 @@ function ConnectScreen(props: {
           source={require("../../assets/icon.png")}
           style={styles.logo}
           resizeMode="contain"
+          accessible={false}
         />
-        <Text style={styles.title}>Welcome to Relay</Text>
+        <Text style={styles.title}>Where is your Relay?</Text>
         <Text style={styles.subtitle}>
-          Connect to your Relay server to continue
+          Type the address of the server you or your team run. You sign in on
+          the next screen.
         </Text>
-        <Text style={styles.label}>Server URL</Text>
+        <Text style={styles.label}>Server address</Text>
         <TextInput
           style={[styles.input, error && styles.inputError]}
+          accessibilityLabel="Server address"
           value={url}
           onChangeText={(t) => {
             setUrl(t);
@@ -606,10 +625,10 @@ function ConnectScreen(props: {
         />
         {error && (
           <Text style={styles.errText}>
-            Enter a server address, e.g. relay.example.com
+            That is not an address. It looks like relay.example.com
           </Text>
         )}
-        <Pressable style={styles.connectBtn} onPress={submit}>
+        <Pressable style={styles.connectBtn} onPress={submit} accessibilityRole="button">
           <Text style={styles.connectBtnText}>Connect</Text>
         </Pressable>
       </View>
@@ -629,68 +648,49 @@ const styles = StyleSheet.create({
     backgroundColor: C.bg,
     padding: 24,
   },
-  errTitle: { color: C.text, fontSize: 16, fontWeight: "600" },
-  errText: { color: C.muted, fontSize: 13, marginTop: 6 },
+  down: { justifyContent: "center" },
+  errText: { ...sans, color: C.bad, fontSize: 15, marginTop: 8 },
   errBtn: {
-    marginTop: 16,
-    alignSelf: "flex-start",
+    marginTop: 10,
+    height: 52,
+    alignItems: "center",
+    justifyContent: "center",
     borderWidth: 1,
     borderColor: C.border,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    borderRadius: 12,
   },
-  errBtnText: { color: C.accent, fontSize: 13 },
-  connect: {
-    flex: 1,
-    paddingHorizontal: 24,
-    paddingTop: 72,
-  },
-  logo: {
-    width: 72,
-    height: 72,
-    alignSelf: "center",
-    marginBottom: 20,
-  },
-  title: {
-    color: C.text,
-    fontSize: 24,
-    fontWeight: "700",
-    textAlign: "center",
-  },
+  errBtnText: { ...strong, color: C.text, fontSize: 16 },
+  connect: { flex: 1, paddingHorizontal: 24, paddingTop: 56 },
+  logo: { width: 64, height: 64, marginLeft: -10, marginBottom: 28 },
+  title: { ...display, color: C.text, fontSize: 32, lineHeight: 37 },
   subtitle: {
+    ...sans,
     color: C.muted,
-    fontSize: 15,
-    textAlign: "center",
-    marginTop: 8,
-    marginBottom: 28,
+    fontSize: 17,
+    lineHeight: 25,
+    marginTop: 10,
+    marginBottom: 32,
   },
-  label: {
-    color: C.muted,
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 0.6,
-    textTransform: "uppercase",
-    marginBottom: 8,
-  },
+  label: { ...strong, color: C.text, fontSize: 15, marginBottom: 8 },
   input: {
+    ...sans,
     borderWidth: 1,
     borderColor: C.border,
-    borderRadius: 10,
+    borderRadius: 12,
     color: C.text,
-    paddingHorizontal: 14,
-    height: 48,
-    fontSize: 15,
+    paddingHorizontal: 16,
+    height: 52,
+    fontSize: 17,
     backgroundColor: C.surface,
   },
-  inputError: { borderColor: "#c0392b" },
+  inputError: { borderColor: C.bad },
   connectBtn: {
-    marginTop: 20,
-    backgroundColor: C.accent,
-    borderRadius: 10,
-    height: 48,
+    marginTop: 14,
+    backgroundColor: C.text,
+    borderRadius: 12,
+    height: 52,
     alignItems: "center",
     justifyContent: "center",
   },
-  connectBtnText: { color: "#062a30", fontSize: 15, fontWeight: "600" },
+  connectBtnText: { ...strong, color: C.on, fontSize: 16 },
 });
