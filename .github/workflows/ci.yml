@@ -18,7 +18,7 @@ jobs:
           POSTGRES_DB: relay_e2e
         ports: ["15432:5432"]
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U relay -d relay_e2e"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -50,6 +50,20 @@ jobs:
       - run: npm run lint --prefix apps/web --if-present
       - run: npm test --prefix apps/web --if-present
       - run: npm run build --prefix apps/web
+
+  mobile:
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - run: npm ci --prefix apps/mobile
+      - run: cd apps/mobile && npx --no-install tsc --noEmit
+      - run: npm run lint --prefix apps/mobile
+      - run: cd apps/mobile && npx --no-install expo export --platform android --output-dir "$GITHUB_WORKSPACE/.cache/expo-export"
 
   openapi:
     runs-on: [self-hosted, linux, x64]

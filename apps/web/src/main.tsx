@@ -19,7 +19,10 @@ import ProjectPage from "./features/projects/ProjectPage";
 import ChannelPage from "./features/projects/ChannelPage";
 import IdeasPage from "./features/ideas/IdeasPage";
 import "./index.css";
-import Home from "./pages/Home";
+import "./frame.css";
+import Agents from "./pages/Agents";
+import Projects from "./pages/Projects";
+import Turn from "./pages/Turn";
 import Inbox from "./pages/Inbox";
 import Overview from "./pages/Overview";
 import Pulls from "./pages/Pulls";
@@ -112,7 +115,9 @@ render(
         <Route path="/connect" component={Connect} />
         <Route path="/" component={() => <Navigate href="/app" />} />
         <Route path="/app" component={App}>
-          <Route path="/" component={Home} />
+          <Route path="/" component={Turn} />
+          <Route path="/projects" component={Projects} />
+          <Route path="/agents" component={Agents} />
           <Route path="/inbox" component={Inbox} />
           <Route path="/saved" component={Saved} />
           <Route path="/overview" component={Overview} />

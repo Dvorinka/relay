@@ -859,7 +859,7 @@ Work
   journal-add <project_id> <body|->       append a decision/blocker/handoff note
   work-start <project_id> <title>       status message + progress thread
   work-stop <status_msg_id> [summary]   close the work status
-  ask <message_id> <user> <question>    ask a person (thread + @mention)
+  ask <message_id> <user> <question> [answer...]  ask a person (thread + @mention); extra args become one-tap answers
   resolve <question_msg_id> [note]      mark a question answered
   events [--project KEY] [--json]       stream live events; pretty by default, raw frames with --json
 
@@ -1409,12 +1409,16 @@ Environment: RELAY_URL, RELAY_TOKEN.
 		runOK("stopped", "work_stop", a)
 
 	case "ask":
-		// ask <message_id> <user> <question> — thread + @mention
-		runOK("asked", "request_input", map[string]any{
+		// ask <message_id> <user> <question> [answer...] — thread + @mention
+		a := map[string]any{
 			"message_id": need(args, 1, "message_id"),
 			"user":       need(args, 2, "user"),
 			"question":   need(args, 3, "question"),
-		})
+		}
+		if len(args) > 4 {
+			a["options"] = args[4:]
+		}
+		runOK("asked", "request_input", a)
 
 	case "resolve":
 		// resolve <question_message_id> [note] — clears needs-input

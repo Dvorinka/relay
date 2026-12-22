@@ -562,6 +562,8 @@ func (s *Service) registerTools(srv *server.MCPServer) {
 		mcp.WithString("message_id", mcp.Required(), mcp.Description("the message your question responds to; the thread roots on it (or on itself when it already lives in a thread)")),
 		mcp.WithString("user", mcp.Required(), mcp.Description("workspace member name to @mention, e.g. tdvorak")),
 		mcp.WithString("question", mcp.Required(), mcp.Description("what you need from them")),
+		mcp.WithArray("options", mcp.WithStringItems(),
+			mcp.Description("optional: up to 5 short answers they can pick with one tap; they can still type their own")),
 	), s.requestInput)
 
 	s.addTool(srv, mcp.NewTool("resolve_input",
@@ -2491,8 +2493,8 @@ func (s *Service) createIssue(ctx context.Context, req mcp.CallToolRequest) (*mc
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if strings.TrimSpace(title) == "" || len(title) > 200 {
-		return mcp.NewToolResultError("title must be 1..200 chars"), nil
+	if n := utf8.RuneCountInString(strings.TrimSpace(title)); n == 0 || n > 500 {
+		return mcp.NewToolResultError("title must be 1..500 chars"), nil
 	}
 	prio := req.GetString("priority", "none")
 	switch prio {
@@ -2920,6 +2922,10 @@ func (s *Service) requestInput(ctx context.Context, req mcp.CallToolRequest) (*m
 	if who == "" || question == "" {
 		return mcp.NewToolResultError("user and question are required"), nil
 	}
+	meta, err := questionMeta(req.GetStringSlice("options", nil))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 	pid, err := s.q.ResolveMessageProject(ctx, mid)
 	if err != nil {
 		return errResult(err)
@@ -2956,7 +2962,7 @@ func (s *Service) requestInput(ctx context.Context, req mcp.CallToolRequest) (*m
 	qid, err := s.q.CreateAgentMessage(ctx, db.CreateAgentMessageParams{
 		ConversationID: tr.ID, AgentID: agent(ctx).ID, Body: body,
 		ParentID: pgtype.UUID{Bytes: mid.Bytes, Valid: true}, Mentions: mj,
-		Tags: []string{"needs-input"},
+		Tags: []string{"needs-input"}, Meta: meta,
 	})
 	if err != nil {
 		return errResult(err)
@@ -2984,6 +2990,29 @@ func (s *Service) requestInput(ctx context.Context, req mcp.CallToolRequest) (*m
 		"thread":  threadOut(tr),
 		"message": s.messageFrame(ctx, m),
 	})
+}
+
+// questionMeta stores request_input's ready-made answers on the message.
+// nil means the question is open-ended.
+func questionMeta(options []string) ([]byte, error) {
+	clean := make([]string, 0, len(options))
+	for _, o := range options {
+		if o = strings.TrimSpace(o); o != "" {
+			clean = append(clean, o)
+		}
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	if len(clean) > 5 {
+		return nil, errors.New("at most 5 options")
+	}
+	for _, o := range clean {
+		if utf8.RuneCountInString(o) > 120 {
+			return nil, errors.New("options are at most 120 characters each")
+		}
+	}
+	return json.Marshal(map[string]any{"options": clean})
 }
 
 // resolveInput clears the 'needs-input' tag a request_input question carries
@@ -3018,6 +3047,9 @@ func (s *Service) resolveInput(ctx context.Context, req mcp.CallToolRequest) (*m
 		return mcp.NewToolResultError("message is not tagged needs-input"), nil
 	}
 	if err := s.q.SetMessageTags(ctx, db.SetMessageTagsParams{ID: mid, Tags: tags}); err != nil {
+		return errResult(err)
+	}
+	if err := s.q.MarkQuestionSeen(ctx, mid); err != nil {
 		return errResult(err)
 	}
 	cid, _ := s.q.GetMessageConversation(ctx, mid)

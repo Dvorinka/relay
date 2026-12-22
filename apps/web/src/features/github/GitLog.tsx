@@ -1,14 +1,14 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { A } from "@solidjs/router";
+import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { api } from "../../lib/api";
-import { inputClass, Spinner } from "../../components/ui";
+import { Empty, inputClass, primaryButtonClass, Spinner } from "../../components/ui";
 import { Select } from "../../components/Select";
-import { markGitHub } from "./GitHub";
-import { openCommit } from "./CommitModal";
-import { timeAgo } from "../../lib/time";
+import { CommitRow, GhSection } from "./GitHub";
+import { dayLabel } from "../../lib/time";
 
 // GitLog: commit history for a linked repository — repo switcher when several
 // are linked, branch picker, then the commit list with GitHub links. This is
-// the "git log" surface; the file tree lives under Development → Files.
+// the "git log" surface; the file tree lives under Code.
 export function GitLog(props: { projectId: string }) {
   const [repos] = createResource(
     () => props.projectId,
@@ -47,123 +47,91 @@ export function GitLog(props: { projectId: string }) {
     },
   );
 
+  // Commits under the day they were made, like the rest of the app's history.
+  const days = () => {
+    const out: { day: string; commits: NonNullable<typeof log.latest>["commits"] }[] = [];
+    for (const c of log.latest?.commits ?? []) {
+      const day = dayLabel(c.date);
+      if (out.at(-1)?.day === day) out.at(-1)!.commits.push(c);
+      else out.push({ day, commits: [c] });
+    }
+    return out;
+  };
+
   return (
-    <div class="flex min-h-0 flex-1 flex-col">
-      <Show
-        when={(repos()?.length ?? 0) > 0}
-        fallback={
-          <p class="px-6 py-10 text-center text-[13px] text-muted">
-            No repositories linked — link one under GitHub.
-          </p>
-        }
-      >
-        <div class="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-          <Show when={(repos()?.length ?? 0) > 1}>
-            <Select
-              ariaLabel="Repository"
-              value={activeRepo() ?? ""}
-              onChange={(v) => {
-                setRepo(v);
-                setBranch(null);
-              }}
-              triggerClass={`${inputClass} !w-auto !py-1 font-mono text-[12px]`}
-              options={(repos() ?? []).map((r) => ({
-                value: r.full_name,
-                label: r.full_name,
-              }))}
-            />
-          </Show>
-          <Show when={(branches()?.branches.length ?? 0) > 0}>
-            <Select
-              ariaLabel="Branch"
-              value={activeBranch() ?? ""}
-              onChange={setBranch}
-              triggerClass={`${inputClass} !w-auto !py-1 font-mono text-[12px]`}
-              options={(branches()?.branches ?? []).map((b) => ({
-                value: b.name,
-                label: b.name,
-              }))}
-            />
-          </Show>
-        </div>
-        <div class="min-h-0 flex-1 overflow-y-auto">
-          {/* .latest instead of (): an errored fetch degrades to an
-              inline message instead of throwing (no ErrorBoundary). */}
-          <Show
-            when={log.latest}
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="mx-auto w-full max-w-[1060px] px-4 py-7 sm:px-6">
+        <Show
+          when={(repos()?.length ?? 0) > 0}
+          fallback={
+            <Show
+              when={repos()}
+              fallback={
+                <div class="flex justify-center py-16">
+                  <Spinner />
+                </div>
+              }
+            >
+              <Empty title="No repository linked yet" note="Link one and its history shows up here.">
+                <A href={`/app/p/${props.projectId}?view=development`} class={primaryButtonClass}>
+                  Link a repository
+                </A>
+              </Empty>
+            </Show>
+          }
+        >
+          <div class="mb-6 flex flex-wrap items-center gap-2">
+            <Show when={(repos()?.length ?? 0) > 1}>
+              <Select
+                ariaLabel="Repository"
+                value={activeRepo() ?? ""}
+                onChange={(v) => {
+                  setRepo(v);
+                  setBranch(null);
+                }}
+                class="max-w-full"
+                triggerClass={`${inputClass} !w-auto max-w-full`}
+                options={(repos() ?? []).map((r) => ({ value: r.full_name, label: r.full_name }))}
+              />
+            </Show>
+            <Show when={(branches()?.branches.length ?? 0) > 0}>
+              <Select
+                ariaLabel="Branch"
+                value={activeBranch() ?? ""}
+                onChange={setBranch}
+                class="max-w-full"
+                triggerClass={`${inputClass} !w-auto max-w-full font-mono`}
+                options={(branches()?.branches ?? []).map((b) => ({ value: b.name, label: b.name }))}
+              />
+            </Show>
+          </div>
+          <Switch
             fallback={
               <div class="flex justify-center py-16">
-                <Show when={log.error} fallback={<Spinner class="h-4 w-4" />}>
-                  <p class="px-6 py-10 text-center text-[13px] text-muted">
-                    Couldn't load commits for this branch.
-                  </p>
-                </Show>
+                <Spinner />
               </div>
             }
           >
-            {(l) => (
-              <ul class="divide-y divide-border">
-                <For
-                  each={l().commits}
-                  fallback={
-                    <li class="px-6 py-10 text-center text-[13px] text-muted">
-                      No commits on this branch.
-                    </li>
-                  }
-                >
-                  {(cm) => (
-                    <li class="flex items-baseline gap-3 px-5 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openCommit(
-                            props.projectId,
-                            activeRepo() ?? "",
-                            cm.sha,
-                          )
-                        }
-                        class="shrink-0 font-mono text-[12px] text-accent hover:underline"
-                      >
-                        {cm.sha.slice(0, 7)}
-                      </button>
-                      <div class="min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openCommit(
-                              props.projectId,
-                              activeRepo() ?? "",
-                              cm.sha,
-                            )
-                          }
-                          class="block w-full truncate text-left text-[13px] hover:underline"
-                        >
-                          {cm.message}
-                        </button>
-                        <p class="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-muted">
-                          {markGitHub("", "h-3 w-3")}
-                          <span>
-                            {cm.author} · {timeAgo(cm.date)}
-                          </span>
-                          <a
-                            href={cm.url}
-                            target="_blank"
-                            rel="noopener"
-                            class="ml-1 hover:text-fg"
-                            title="Open on GitHub"
-                          >
-                            ↗
-                          </a>
-                        </p>
-                      </div>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            )}
-          </Show>
-        </div>
-      </Show>
+            <Match when={log.error || branches() === null}>
+              <Empty title="Could not load the commits" note="GitHub did not answer. Pick another branch, or try again in a moment." />
+            </Match>
+            <Match when={log.latest && log.latest.commits.length === 0}>
+              <Empty title="No commits on this branch" />
+            </Match>
+            <Match when={log.latest}>
+              <For each={days()}>
+                {(d) => (
+                  <GhSection title={d.day}>
+                    <For each={d.commits}>
+                      {(cm) => <CommitRow {...cm} repo={activeRepo() ?? ""} projectId={props.projectId} />}
+                    </For>
+                  </GhSection>
+                )}
+              </For>
+            </Match>
+          </Switch>
+        </Show>
+      </div>
     </div>
   );
 }

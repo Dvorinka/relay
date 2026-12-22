@@ -1,9 +1,11 @@
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { Dialog } from "@ark-ui/solid";
+import { createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { Portal } from "solid-js/web";
-import { A, useNavigate } from "@solidjs/router";
+import { A } from "@solidjs/router";
 import { api } from "../../lib/api";
 import { subscribe } from "../../lib/events";
-import { inputClass, Spinner, Tip } from "../../components/ui";
+import { Select } from "../../components/Select";
+import { SearchField, secondaryButtonClass, Spinner } from "../../components/ui";
 import { openCommit } from "../github/CommitModal";
 import {
   ChevronLeftIcon,
@@ -12,7 +14,6 @@ import {
   GitPullRequestIcon,
   IssueIcon,
   ReviewIcon,
-  SearchIcon,
   XIcon,
 } from "../../components/icons";
 import { statusColor } from "./meta";
@@ -50,11 +51,146 @@ export const KIND_LABEL: Record<Kind, string> = {
 
 export const KIND_COLOR: Record<Kind, string> = {
   issue: "#8b5cf6",
-  "gh-issue": "#10b981",
-  pr: "#a78bfa",
-  commit: "#3b82f6",
-  review: "#f59e0b",
+  "gh-issue": "#0f8f63",
+  pr: "#b0409a",
+  commit: "#2f6fd0",
+  review: "#b8720a",
 };
+
+const VERDICT: Record<string, string> = {
+  pending: "waiting for a verdict",
+  approved: "approved",
+  changes_requested: "changes asked for",
+  superseded: "replaced by a newer one",
+};
+
+export function EntryIcon(props: { entry: CalEntry; class?: string }) {
+  const Icon = {
+    pr: GitPullRequestIcon,
+    commit: CommitIcon,
+    review: ReviewIcon,
+    issue: IssueIcon,
+    "gh-issue": IssueIcon,
+  }[props.entry.kind];
+  return (
+    <span class="shrink-0" style={{ color: props.entry.color ?? KIND_COLOR[props.entry.kind] }}>
+      <Icon class={props.class ?? "h-4 w-4"} />
+    </span>
+  );
+}
+
+/** What a feed shows, shared by the calendar and the timeline. */
+export function useFeed(projList: () => Project[]) {
+  const [kinds, setKinds] = createSignal<Set<Kind>>(new Set(Object.keys(KIND_LABEL) as Kind[]));
+  const [query, setQuery] = createSignal("");
+  const [project, setProject] = createSignal("");
+  const [repo, setRepo] = createSignal("");
+  const { bundles } = useProjectBundles(projList);
+  const all = createMemo(() => (bundles() ?? []).flatMap(projectEntries));
+  const repos = createMemo(() => [...new Set(all().map((e) => e.repo).filter((r): r is string => !!r))].sort());
+  // Only offer kinds that exist: no GitHub, no GitHub buttons.
+  const present = createMemo(() => (Object.keys(KIND_LABEL) as Kind[]).filter((k) => all().some((e) => e.kind === k)));
+
+  const entries = createMemo((): CalEntry[] => {
+    const q = query().trim().toLowerCase();
+    return all().filter(
+      (e) =>
+        kinds().has(e.kind) &&
+        (!repo() || e.repo === repo()) &&
+        (!project() || e.projectId === project()) &&
+        (!q || `${e.title} ${e.meta} ${e.repo ?? ""} ${e.projectName ?? ""}`.toLowerCase().includes(q)),
+    );
+  });
+
+  const filters = () => (
+    <>
+      <SearchField label="Search" value={query()} onInput={setQuery} class="w-full sm:w-48" />
+      <Show when={present().length > 1}>
+        <div role="group" aria-label="What to show" class="flex flex-wrap gap-1">
+          <For each={present()}>
+            {(k) => (
+              <button
+                type="button"
+                aria-pressed={kinds().has(k)}
+                onClick={() =>
+                  setKinds((s) => {
+                    const n = new Set(s);
+                    if (!n.delete(k)) n.add(k);
+                    return n;
+                  })
+                }
+                class={`flex h-9 items-center gap-2 rounded-md px-2.5 text-base font-medium transition-colors hover:bg-hover ${
+                  kinds().has(k) ? "" : "text-faint line-through"
+                }`}
+              >
+                <span
+                  class="h-2.5 w-2.5 rounded-full"
+                  style={{ "background-color": kinds().has(k) ? KIND_COLOR[k] : "var(--border-hi)" }}
+                />
+                {KIND_LABEL[k]}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={projList().length > 1}>
+        <Select
+          ariaLabel="Project"
+          value={project()}
+          onChange={setProject}
+          options={[{ value: "", label: "All projects" }, ...projList().map((p) => ({ value: p.id, label: p.name }))]}
+        />
+      </Show>
+      <Show when={repos().length > 1}>
+        <Select
+          ariaLabel="Repository"
+          value={repo()}
+          onChange={setRepo}
+          options={[{ value: "", label: "All repositories" }, ...repos().map((r) => ({ value: r, label: r }))]}
+        />
+      </Show>
+    </>
+  );
+  return { entries, filters, ready: () => bundles() !== undefined };
+}
+
+/** One entry, going to wherever it lives. */
+export function EntryRow(props: { entry: CalEntry; showProject?: boolean }) {
+  const e = () => props.entry;
+  const cls =
+    "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-hover";
+  const body = () => (
+    <>
+      <EntryIcon entry={e()} />
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-md font-medium">{e().title}</span>
+        <span class="block truncate text-sm text-muted">
+          {[props.showProject ? e().projectName : "", e().meta].filter(Boolean).join(", ")}
+        </span>
+      </span>
+    </>
+  );
+  return (
+    <Switch
+      fallback={
+        <a href={e().external} target="_blank" rel="noreferrer" class={cls}>
+          {body()}
+        </a>
+      }
+    >
+      <Match when={e().kind === "commit" && e().sha && e().repo && e().projectId}>
+        <button type="button" onClick={() => openCommit(e().projectId!, e().repo!, e().sha!)} class={cls}>
+          {body()}
+        </button>
+      </Match>
+      <Match when={e().href}>
+        <A href={e().href!} class={cls}>
+          {body()}
+        </A>
+      </Match>
+    </Switch>
+  );
+}
 
 function dayKey(iso: string): string {
   return iso.slice(0, 10);
@@ -119,7 +255,7 @@ export function projectEntries(b: ProjectBundle): CalEntry[] {
       id: `i-${i.id}`,
       kind: isPR ? "pr" : "issue",
       title: i.title,
-      meta: `${i.key}${i.assignee ? ` · ${i.assignee.name}` : ""}`,
+      meta: `${i.key}${i.assignee ? `, ${i.assignee.name}` : ""}`,
       day: dayKey(i.created_at ?? i.updated_at),
       href: `/app/p/${p.id}/i/${i.id}`,
       color: statusColor(i.status, p.statuses),
@@ -133,7 +269,7 @@ export function projectEntries(b: ProjectBundle): CalEntry[] {
         id: `gi-${p.id}-${name}-${gi.number}`,
         kind: "gh-issue",
         title: gi.title,
-        meta: `${name}#${gi.number} · ${gi.author}`,
+        meta: `${name} #${gi.number}, ${gi.author}`,
         day: dayKey(gi.updated_at),
         repo: name,
         external: gi.url,
@@ -145,7 +281,7 @@ export function projectEntries(b: ProjectBundle): CalEntry[] {
         id: `pr-${p.id}-${name}-${pr.number}`,
         kind: "pr",
         title: pr.title,
-        meta: `${name}#${pr.number} · ${pr.head}→${pr.base}`,
+        meta: `${name} #${pr.number}, ${pr.head} into ${pr.base}`,
         day: dayKey(pr.updated_at ?? ""),
         repo: name,
         external: pr.url,
@@ -157,7 +293,7 @@ export function projectEntries(b: ProjectBundle): CalEntry[] {
         id: `cm-${p.id}-${name}-${cm.sha}`,
         kind: "commit",
         title: cm.message,
-        meta: `${cm.sha.slice(0, 7)} · ${cm.author}`,
+        meta: `${cm.sha.slice(0, 7)}, ${cm.author}`,
         day: dayKey(cm.date),
         repo: name,
         sha: cm.sha,
@@ -172,8 +308,9 @@ export function projectEntries(b: ProjectBundle): CalEntry[] {
       id: `rev-${r.id}`,
       kind: "review",
       title: r.title,
-      meta: `${r.agent.name ?? "agent"} · ${r.status}`,
+      meta: `${r.agent.name ?? "An agent"}, ${VERDICT[r.status] ?? r.status}`,
       day: dayKey(r.created_at),
+      href: `/app/p/${p.id}?view=reviews&review=${r.id}`,
       ...tag,
     });
   }
@@ -181,66 +318,15 @@ export function projectEntries(b: ProjectBundle): CalEntry[] {
 }
 
 export function Calendar(props: { project?: Project; projects?: Project[] }) {
-  const navigate = useNavigate();
   const today = new Date();
   const [year, setYear] = createSignal(today.getFullYear());
   const [month, setMonth] = createSignal(today.getMonth()); // 0-based
-  const [repoFilter, setRepoFilter] = createSignal<string | null>(null);
-  const [projFilter, setProjFilter] = createSignal<string | null>(null);
-  const [kinds, setKinds] = createSignal<Set<Kind>>(
-    new Set<Kind>(["issue", "gh-issue", "pr", "commit", "review"]),
-  );
-  const [query, setQuery] = createSignal("");
   const [openDay, setOpenDay] = createSignal<string | null>(null);
-
-  // Esc closes the day modal.
-  createEffect(() => {
-    if (!openDay()) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenDay(null);
-    };
-    window.addEventListener("keydown", onKey);
-    onCleanup(() => window.removeEventListener("keydown", onKey));
-  });
-
-  const projList = () => props.projects ?? (props.project ? [props.project] : []);
-  const multi = () => props.projects !== undefined;
-  const { bundles } = useProjectBundles(projList);
-
-  const repos = createMemo(() => {
-    const set = new Set<string>();
-    for (const b of bundles() ?? []) {
-      for (const r of b.dev?.repos ?? []) {
-        set.add(`${r.repo.owner}/${r.repo.name}`);
-      }
-    }
-    return [...set].sort();
-  });
-
-  const entries = createMemo((): CalEntry[] => {
-    const want = kinds();
-    const q = query().trim().toLowerCase();
-    const repoOk = (r?: string) => !repoFilter() || r === repoFilter();
-    const projOk = (p?: string) => !projFilter() || p === projFilter();
-    return (bundles() ?? [])
-      .flatMap(projectEntries)
-      .filter(
-        (e) =>
-          want.has(e.kind) && repoOk(e.repo) && projOk(e.projectId) &&
-          (!q ||
-            `${e.title} ${e.meta} ${e.repo ?? ""} ${e.projectName ?? ""}`
-              .toLowerCase()
-              .includes(q)),
-      );
-  });
+  const feed = useFeed(() => props.projects ?? (props.project ? [props.project] : []));
 
   const byDay = createMemo(() => {
     const m = new Map<string, CalEntry[]>();
-    for (const e of entries()) {
-      const list = m.get(e.day) ?? [];
-      list.push(e);
-      m.set(e.day, list);
-    }
+    for (const e of feed.entries()) m.set(e.day, [...(m.get(e.day) ?? []), e]);
     return m;
   });
 
@@ -248,11 +334,9 @@ export function Calendar(props: { project?: Project; projects?: Project[] }) {
   const cells = createMemo(() => {
     const y = year();
     const m = month();
-    const first = new Date(y, m, 1);
-    const lead = (first.getDay() + 6) % 7; // week starts Monday
+    const lead = (new Date(y, m, 1).getDay() + 6) % 7; // week starts Monday
     const dim = new Date(y, m + 1, 0).getDate();
-    const days: (string | null)[] = [];
-    for (let i = 0; i < lead; i++) days.push(null);
+    const days: (string | null)[] = Array.from({ length: lead }, () => null);
     for (let d = 1; d <= dim; d++) {
       days.push(`${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
     }
@@ -261,387 +345,127 @@ export function Calendar(props: { project?: Project; projects?: Project[] }) {
   });
 
   const todayKey = dayKey(today.toISOString());
-  const monthLabel = () =>
-    new Date(year(), month(), 1).toLocaleDateString(undefined, {
-      month: "long",
-      year: "numeric",
-    });
-
   const shift = (delta: number) => {
     const d = new Date(year(), month() + delta, 1);
     setYear(d.getFullYear());
     setMonth(d.getMonth());
-    setOpenDay(null);
   };
-
-  const toggleKind = (k: Kind) => {
-    setKinds((s) => {
-      const n = new Set(s);
-      if (n.has(k)) n.delete(k);
-      else n.add(k);
-      return n;
-    });
-  };
-
-  const iconFor = (e: CalEntry) => {
-    switch (e.kind) {
-      case "pr":
-        return <GitPullRequestIcon class="h-3 w-3" />;
-      case "commit":
-        return <CommitIcon class="h-3 w-3" />;
-      case "review":
-        return <ReviewIcon class="h-3 w-3" />;
-      default:
-        return <IssueIcon class="h-3 w-3" />;
-    }
-  };
-
-  const chip = (e: CalEntry) => (
-    <button
-      type="button"
-      title={`${KIND_LABEL[e.kind]}${e.projectName ? ` · ${e.projectName}` : ""} — ${e.title}\n${e.meta}`}
-      onClick={(ev) => {
-        ev.stopPropagation();
-        if (e.kind === "commit" && e.sha && e.repo && e.projectId) {
-          openCommit(e.projectId, e.repo, e.sha);
-        } else if (e.href) navigate(e.href);
-        else if (e.external) window.open(e.external, "_blank", "noreferrer");
-      }}
-      class="flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-left text-[10.5px] transition-colors hover:bg-hover"
-      style={{ color: e.color ?? KIND_COLOR[e.kind] }}
-    >
-      <span class="shrink-0 opacity-80">{iconFor(e)}</span>
-      <span class="min-w-0 flex-1 truncate text-fg">{e.title}</span>
-    </button>
-  );
-
-  const openDayEntries = createMemo(() =>
-    openDay() ? (byDay().get(openDay()!) ?? []) : [],
-  );
-
-  const dayRow = (e: CalEntry, inner: "a" | "link") => {
-    const body = (
-      <>
-        <span
-          class="shrink-0"
-          style={{ color: e.color ?? KIND_COLOR[e.kind] }}
-        >
-          {iconFor(e)}
-        </span>
-        <span class="min-w-0 flex-1 truncate font-medium">{e.title}</span>
-        <span class="shrink-0 text-[10.5px] text-muted">
-          {KIND_LABEL[e.kind]}
-          {e.projectName ? ` · ${e.projectName}` : ""} · {e.meta}
-        </span>
-      </>
-    );
-    const cls =
-      "flex w-full items-center gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5 text-left text-[12px] transition-colors hover:border-muted/60";
-    if (e.kind === "commit" && e.sha && e.repo && e.projectId) {
-      return (
-        <button
-          type="button"
-          onClick={() => openCommit(e.projectId!, e.repo!, e.sha!)}
-          class={cls}
-        >
-          {body}
-        </button>
-      );
-    }
-    if (inner === "a") {
-      return (
-        <a href={e.external} target="_blank" rel="noreferrer" class={cls}>
-          {body}
-        </a>
-      );
-    }
-    return (
-      <A href={e.href!} class={cls}>
-        {body}
-      </A>
-    );
-  };
+  const longDay = (d: string) =>
+    new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const openEntries = () => (openDay() ? (byDay().get(openDay()!) ?? []) : []);
+  const arrow = "grid h-9 w-9 place-items-center rounded-md transition-colors hover:bg-hover";
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col">
-      {/* toolbar: month nav + filters */}
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-6 pt-3">
-        <div class="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Previous month"
-            onClick={() => shift(-1)}
-            class="rounded-md p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
+    <div class={feedClass}>
+      <div class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2.5">
+        <div class="flex items-center">
+          <button type="button" aria-label="Previous month" onClick={() => shift(-1)} class={arrow}>
             <ChevronLeftIcon class="h-4 w-4" />
           </button>
-          <span class="min-w-32 text-center text-[13px] font-semibold">
-            {monthLabel()}
-          </span>
-          <button
-            type="button"
-            aria-label="Next month"
-            onClick={() => shift(1)}
-            class="rounded-md p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
+          <h2 class="min-w-40 text-center font-display text-lg font-semibold" aria-live="polite">
+            {new Date(year(), month(), 1).toLocaleDateString(undefined, { month: "long", year: "numeric" })}
+          </h2>
+          <button type="button" aria-label="Next month" onClick={() => shift(1)} class={arrow}>
             <ChevronRightIcon class="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setYear(today.getFullYear());
-              setMonth(today.getMonth());
-            }}
-            class="ml-1 rounded border border-border px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            Today
-          </button>
-        </div>
-        <div class="relative w-44">
-          <SearchIcon class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
-            placeholder="Search entries"
-            aria-label="Search calendar entries"
-            class={`${inputClass} !pl-8 !py-1 text-[12px]`}
-          />
-        </div>
-        <div class="flex flex-wrap items-center gap-1">
-          <For each={Object.keys(KIND_LABEL) as Kind[]}>
-            {(k) => (
-              <Tip text={`Toggle ${KIND_LABEL[k].toLowerCase()}`} hint="" side="bottom">
-                <button
-                  type="button"
-                  aria-pressed={kinds().has(k)}
-                  onClick={() => toggleKind(k)}
-                  class={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
-                    kinds().has(k)
-                      ? "border-transparent text-white"
-                      : "border-border text-muted hover:text-fg"
-                  }`}
-                  style={
-                    kinds().has(k)
-                      ? { "background-color": KIND_COLOR[k] }
-                      : undefined
-                  }
-                >
-                  {KIND_LABEL[k]}
-                </button>
-              </Tip>
-            )}
-          </For>
-          <Show when={multi() && projList().length > 1}>
-            <span class="mx-1 h-4 w-px bg-border" />
-            <For each={projList()}>
-              {(p) => (
-                <button
-                  type="button"
-                  aria-pressed={projFilter() === p.id}
-                  onClick={() => setProjFilter(projFilter() === p.id ? null : p.id)}
-                  class={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
-                    projFilter() === p.id
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-border text-muted hover:text-fg"
-                  }`}
-                >
-                  {p.name}
-                </button>
-              )}
-            </For>
-          </Show>
-          <Show when={repos().length > 0}>
-            <span class="mx-1 h-4 w-px bg-border" />
+          <Show when={year() !== today.getFullYear() || month() !== today.getMonth()}>
             <button
               type="button"
-              aria-pressed={repoFilter() === null}
-              onClick={() => setRepoFilter(null)}
-              class={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
-                repoFilter() === null
-                  ? "border-accent bg-accent/15 text-accent"
-                  : "border-border text-muted hover:text-fg"
-              }`}
+              onClick={() => {
+                setYear(today.getFullYear());
+                setMonth(today.getMonth());
+              }}
+              class={`${secondaryButtonClass} ml-1`}
             >
-              All repos
+              Today
             </button>
-            <For each={repos()}>
-              {(r) => (
-                <button
-                  type="button"
-                  aria-pressed={repoFilter() === r}
-                  onClick={() => setRepoFilter(repoFilter() === r ? null : r)}
-                  class={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition-colors ${
-                    repoFilter() === r
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-border text-muted hover:text-fg"
-                  }`}
-                >
-                  {r.split("/")[1] ?? r}
-                </button>
-              )}
-            </For>
           </Show>
         </div>
+        {feed.filters()}
       </div>
 
-      <Show
-        when={bundles() !== undefined}
-        fallback={
-          <div class="flex flex-1 items-center justify-center">
-            <Spinner class="h-4 w-4" />
-          </div>
-        }
-      >
-        <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-6">
-          {/* Narrower, taller grid: centred with a max width, cells grow
-              tall instead of stretching edge-to-edge. Horizontal scroll on
-              narrow screens keeps seven columns readable. */}
-          <div class="mx-auto w-full max-w-4xl overflow-x-auto">
-            <div class="grid min-w-[560px] grid-cols-7 gap-px overflow-hidden rounded-lg border border-border bg-border/60 text-[10.5px]">
+      <Show when={feed.ready()} fallback={<div class="flex justify-center py-16"><Spinner /></div>}>
+        <div class="overflow-x-auto rounded-xl border border-border bg-surface shadow-sm">
+          <div class="grid min-w-[640px] grid-cols-7 [&>*]:border-border">
             <For each={["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]}>
-              {(d) => (
-                <div class="bg-bg px-2 py-1.5 text-center font-medium uppercase tracking-wide text-muted">
-                  {d}
-                </div>
-              )}
+              {(d) => <div class="border-b px-2.5 py-2 text-sm font-semibold text-muted">{d}</div>}
             </For>
             <For each={cells()}>
-              {(day) => (
-                <Show
-                  when={day}
-                  fallback={<div class="min-h-24 bg-bg/60 sm:min-h-28 lg:min-h-32" />}
-                >
-                  {(d) => {
-                    const items = () => byDay().get(d()) ?? [];
-                    const extra = () => items().length - 4;
-                    return (
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${d()}, ${items().length} entr${items().length === 1 ? "y" : "ies"}`}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setOpenDay(d());
-                          }
-                        }}
-                        class={`flex min-h-24 cursor-pointer flex-col bg-bg p-1.5 transition-colors hover:bg-surface/70 sm:min-h-28 lg:min-h-32 ${
-                          d() === todayKey ? "bg-accent/5" : ""
-                        }`}
-                        onClick={() => setOpenDay(d())}
-                      >
-                        <span
-                          class={`mb-1 inline-flex h-4.5 min-w-4.5 items-center justify-center self-start rounded-full px-1 text-[10px] font-medium ${
-                            d() === todayKey
-                              ? "bg-accent text-white"
-                              : "text-muted"
-                          }`}
-                        >
-                          {Number(d().slice(8))}
-                        </span>
-                        <div class="flex flex-col">
-                          <For each={items().slice(0, 4)}>{chip}</For>
-                          <Show when={extra() > 0}>
-                            <span class="mt-0.5 w-fit rounded px-1 text-[10px] font-medium text-accent-ink transition-colors hover:underline">
-                              +{extra()} more
-                            </span>
-                          </Show>
-                        </div>
-                      </div>
-                    );
-                  }}
-                </Show>
-              )}
+              {(d, i) => {
+                const edge = `${i() % 7 === 6 ? "" : "border-r"} ${i() >= cells().length - 7 ? "" : "border-b"}`;
+                if (!d) return <div class={`min-h-28 bg-sunken ${edge}`} />;
+                const items = () => byDay().get(d) ?? [];
+                const show = () => (items().length > 4 ? 3 : 4);
+                return (
+                  <button
+                    type="button"
+                    disabled={items().length === 0}
+                    aria-label={`${longDay(d)}, ${items().length} ${items().length === 1 ? "entry" : "entries"}`}
+                    onClick={() => setOpenDay(d)}
+                    class={`flex min-h-28 flex-col p-1.5 text-left transition-colors enabled:hover:bg-hover ${edge}`}
+                  >
+                    <span
+                      class={`mb-1 grid h-6 min-w-6 place-items-center rounded-full px-1 text-sm tabular-nums ${
+                        d === todayKey ? "bg-fg font-semibold text-bg" : items().length ? "font-medium" : "text-faint"
+                      }`}
+                    >
+                      {Number(d.slice(8))}
+                    </span>
+                    <span class="flex w-full flex-col gap-0.5">
+                      <For each={items().slice(0, show())}>
+                        {(e) => (
+                          <span
+                            class="truncate rounded-sm px-1.5 py-0.5 text-xs font-medium"
+                            style={{
+                              "background-color": `color-mix(in oklab, ${e.color ?? KIND_COLOR[e.kind]} 15%, var(--surface))`,
+                            }}
+                          >
+                            {e.title}
+                          </span>
+                        )}
+                      </For>
+                      <Show when={items().length > show()}>
+                        <span class="px-1.5 text-xs font-semibold text-muted">{items().length - show()} more</span>
+                      </Show>
+                    </span>
+                  </button>
+                );
+              }}
             </For>
-            </div>
           </div>
         </div>
       </Show>
 
-      {/* day detail modal — centred, all entries grouped by kind */}
-      <Show when={openDay()}>
-        {(d) => (
-          <Portal>
-            <div
-              class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) setOpenDay(null);
-              }}
-            >
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label={new Date(`${d()}T12:00:00`).toLocaleDateString(
-                  undefined,
-                  { weekday: "long", month: "long", day: "numeric" },
-                )}
-                class="flex max-h-[75vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
-              >
-                <div class="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-                  <div class="flex items-baseline gap-2">
-                    <span class="text-[14px] font-semibold">
-                      {new Date(`${d()}T12:00:00`).toLocaleDateString(
-                        undefined,
-                        { weekday: "long", month: "long", day: "numeric" },
-                      )}
-                    </span>
-                    <span class="text-[11.5px] text-muted">
-                      {openDayEntries().length} entr
-                      {openDayEntries().length === 1 ? "y" : "ies"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Close day detail"
-                    onClick={() => setOpenDay(null)}
-                    class="rounded-md p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-                  >
-                    <XIcon class="h-4 w-4" />
-                  </button>
-                </div>
-                <Show
-                  when={openDayEntries().length > 0}
-                  fallback={
-                    <p class="p-4 text-[12.5px] text-muted">
-                      Nothing this day.
-                    </p>
-                  }
+      <Dialog.Root open={openDay() !== null} onOpenChange={(d) => !d.open && setOpenDay(null)}>
+        <Portal>
+          <Dialog.Backdrop class="fixed inset-0 z-50 bg-black/50" />
+          <Dialog.Positioner class="fixed inset-0 z-50 grid place-items-center p-4">
+            <Dialog.Content class="flex max-h-[75vh] w-full max-w-lg flex-col rounded-2xl border border-border bg-surface shadow-xl outline-none">
+              <div class="flex items-center justify-between gap-3 px-5 pb-2 pt-4">
+                <Dialog.Title class="font-display text-lg font-semibold">{openDay() && longDay(openDay()!)}</Dialog.Title>
+                <Dialog.CloseTrigger
+                  aria-label="Close"
+                  class="grid h-9 w-9 place-items-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
                 >
-                  <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-                    <For each={Object.keys(KIND_LABEL) as Kind[]}>
-                      {(k) => {
-                        const group = () =>
-                          openDayEntries().filter((e) => e.kind === k);
-                        return (
-                          <Show when={group().length > 0}>
-                            <div>
-                              <p class="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted">
-                                {KIND_LABEL[k]} · {group().length}
-                              </p>
-                              <ul class="flex flex-col gap-1.5">
-                                <For each={group()}>
-                                  {(e) => (
-                                    <li>
-                                      {e.href
-                                        ? dayRow(e, "link")
-                                        : dayRow(e, "a")}
-                                    </li>
-                                  )}
-                                </For>
-                              </ul>
-                            </div>
-                          </Show>
-                        );
-                      }}
-                    </For>
-                  </div>
-                </Show>
+                  <XIcon class="h-4 w-4" />
+                </Dialog.CloseTrigger>
               </div>
-            </div>
-          </Portal>
-        )}
-      </Show>
+              <ul class="min-h-0 overflow-y-auto px-2 pb-3">
+                <For each={openEntries()}>
+                  {(e) => (
+                    <li onClick={() => setOpenDay(null)}>
+                      <EntryRow entry={e} showProject={props.projects !== undefined} />
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Dialog.Content>
+          </Dialog.Positioner>
+        </Portal>
+      </Dialog.Root>
     </div>
   );
 }
+
+/** The column a feed sits in: the same edges as a page. */
+export const feedClass = "mx-auto w-full max-w-[1120px] px-4 pb-16 sm:px-11";

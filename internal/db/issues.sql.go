@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const agentInProjectWorkspace = `-- name: AgentInProjectWorkspace :one
+select exists (
+    select 1 from projects p
+    join agents a on a.workspace_id = p.workspace_id
+    where p.id = $1 and a.id = $2
+)
+`
+
+type AgentInProjectWorkspaceParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	AgentID   pgtype.UUID `json:"agent_id"`
+}
+
+func (q *Queries) AgentInProjectWorkspace(ctx context.Context, arg AgentInProjectWorkspaceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, agentInProjectWorkspace, arg.ProjectID, arg.AgentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const countLabelsInProject = `-- name: CountLabelsInProject :one
 select count(*) from issue_labels
 where project_id = $1 and id = any($2::uuid[])
@@ -147,9 +167,11 @@ func (q *Queries) CreateLabel(ctx context.Context, arg CreateLabelParams) (Issue
 
 const getIssueByID = `-- name: GetIssueByID :one
 select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, i.github_updated_at, u.name as assignee_name, u.avatar_key as assignee_avatar,
+       ag.name as agent_name, ag.avatar_key as agent_avatar,
        gr.owner as github_repo_owner, gr.name as github_repo_name
 from issues i
 left join users u on u.id = i.assignee_id
+left join agents ag on ag.id = i.agent_id
 left join repositories gr on gr.id = i.github_repo_id
 where i.id = $1
 `
@@ -179,6 +201,8 @@ type GetIssueByIDRow struct {
 	GithubUpdatedAt pgtype.Timestamptz `json:"github_updated_at"`
 	AssigneeName    pgtype.Text        `json:"assignee_name"`
 	AssigneeAvatar  pgtype.Text        `json:"assignee_avatar"`
+	AgentName       pgtype.Text        `json:"agent_name"`
+	AgentAvatar     pgtype.Text        `json:"agent_avatar"`
 	GithubRepoOwner pgtype.Text        `json:"github_repo_owner"`
 	GithubRepoName  pgtype.Text        `json:"github_repo_name"`
 }
@@ -211,6 +235,8 @@ func (q *Queries) GetIssueByID(ctx context.Context, id pgtype.UUID) (GetIssueByI
 		&i.GithubUpdatedAt,
 		&i.AssigneeName,
 		&i.AssigneeAvatar,
+		&i.AgentName,
+		&i.AgentAvatar,
 		&i.GithubRepoOwner,
 		&i.GithubRepoName,
 	)
@@ -247,12 +273,14 @@ func (q *Queries) GetIssueConversation(ctx context.Context, issueID pgtype.UUID)
 
 const getIssueForUser = `-- name: GetIssueForUser :one
 select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, i.github_updated_at, u.name as assignee_name, u.avatar_key as assignee_avatar,
+       ag.name as agent_name, ag.avatar_key as agent_avatar,
        gr.owner as github_repo_owner, gr.name as github_repo_name,
        gr.installation_id as github_installation_id
 from issues i
 join projects p on p.id = i.project_id
 join workspace_members wm on wm.workspace_id = p.workspace_id and wm.user_id = $1
 left join users u on u.id = i.assignee_id
+left join agents ag on ag.id = i.agent_id
 left join repositories gr on gr.id = i.github_repo_id
 where i.id = $2
 `
@@ -287,6 +315,8 @@ type GetIssueForUserRow struct {
 	GithubUpdatedAt      pgtype.Timestamptz `json:"github_updated_at"`
 	AssigneeName         pgtype.Text        `json:"assignee_name"`
 	AssigneeAvatar       pgtype.Text        `json:"assignee_avatar"`
+	AgentName            pgtype.Text        `json:"agent_name"`
+	AgentAvatar          pgtype.Text        `json:"agent_avatar"`
 	GithubRepoOwner      pgtype.Text        `json:"github_repo_owner"`
 	GithubRepoName       pgtype.Text        `json:"github_repo_name"`
 	GithubInstallationID pgtype.Int8        `json:"github_installation_id"`
@@ -320,6 +350,8 @@ func (q *Queries) GetIssueForUser(ctx context.Context, arg GetIssueForUserParams
 		&i.GithubUpdatedAt,
 		&i.AssigneeName,
 		&i.AssigneeAvatar,
+		&i.AgentName,
+		&i.AgentAvatar,
 		&i.GithubRepoOwner,
 		&i.GithubRepoName,
 		&i.GithubInstallationID,
@@ -498,11 +530,13 @@ func (q *Queries) ListIssueLabels(ctx context.Context, issueID pgtype.UUID) ([]I
 
 const listIssuesForUser = `-- name: ListIssuesForUser :many
 select i.id, i.project_id, i.number, i.title, i.description, i.status, i.priority, i.assignee_id, i.agent_id, i.created_by, i.created_at, i.updated_at, i.github_node_id, i.github_repo_id, i.github_number, i.origin, i.github_kind, i.github_state, i.github_url, i.github_author, i.github_avatar_url, i.github_updated_at, u.name as assignee_name, u.avatar_key as assignee_avatar,
+       ag.name as agent_name, ag.avatar_key as agent_avatar,
        gr.owner as github_repo_owner, gr.name as github_repo_name
 from issues i
 join projects p on p.id = i.project_id
 join workspace_members wm on wm.workspace_id = p.workspace_id and wm.user_id = $1
 left join users u on u.id = i.assignee_id
+left join agents ag on ag.id = i.agent_id
 left join repositories gr on gr.id = i.github_repo_id
 where i.project_id = $2
   and ($3::text is null or i.status = $3)
@@ -548,6 +582,8 @@ type ListIssuesForUserRow struct {
 	GithubUpdatedAt pgtype.Timestamptz `json:"github_updated_at"`
 	AssigneeName    pgtype.Text        `json:"assignee_name"`
 	AssigneeAvatar  pgtype.Text        `json:"assignee_avatar"`
+	AgentName       pgtype.Text        `json:"agent_name"`
+	AgentAvatar     pgtype.Text        `json:"agent_avatar"`
 	GithubRepoOwner pgtype.Text        `json:"github_repo_owner"`
 	GithubRepoName  pgtype.Text        `json:"github_repo_name"`
 }
@@ -593,6 +629,8 @@ func (q *Queries) ListIssuesForUser(ctx context.Context, arg ListIssuesForUserPa
 			&i.GithubUpdatedAt,
 			&i.AssigneeName,
 			&i.AssigneeAvatar,
+			&i.AgentName,
+			&i.AgentAvatar,
 			&i.GithubRepoOwner,
 			&i.GithubRepoName,
 		); err != nil {
@@ -786,6 +824,21 @@ delete from issue_label_links where issue_id = $1
 
 func (q *Queries) ReplaceIssueLabelLinks(ctx context.Context, issueID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, replaceIssueLabelLinks, issueID)
+	return err
+}
+
+const setIssueAgent = `-- name: SetIssueAgent :exec
+update issues set agent_id = $1, updated_at = now()
+where id = $2
+`
+
+type SetIssueAgentParams struct {
+	AgentID pgtype.UUID `json:"agent_id"`
+	ID      pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) SetIssueAgent(ctx context.Context, arg SetIssueAgentParams) error {
+	_, err := q.db.Exec(ctx, setIssueAgent, arg.AgentID, arg.ID)
 	return err
 }
 

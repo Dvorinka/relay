@@ -38,14 +38,14 @@ export function LinkPreview(props: { url: string }): JSX.Element {
         class="mt-1.5 flex max-w-md items-stretch gap-3 overflow-hidden rounded-xl border border-border bg-surface p-2.5 transition-colors hover:bg-hover"
       >
         <div class="min-w-0 flex-1">
-          <div class="truncate text-[11px] font-medium uppercase tracking-wide text-faint">
+          <div class="truncate text-xs font-medium text-faint">
             {data()!.site_name || hostOf(props.url)}
           </div>
-          <div class="mt-0.5 truncate text-[13px] font-semibold text-fg">
+          <div class="mt-0.5 truncate text-base font-semibold text-fg">
             {data()!.title}
           </div>
           <Show when={data()!.description}>
-            <div class="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted">
+            <div class="mt-0.5 line-clamp-2 text-sm leading-snug text-muted">
               {data()!.description}
             </div>
           </Show>

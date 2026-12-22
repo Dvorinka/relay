@@ -1,4 +1,3 @@
-import { Avatar, Dialog } from "@ark-ui/solid";
 import {
   ApiClientError,
   type Attachment,
@@ -48,20 +47,27 @@ import {
   PaperclipIcon,
   PencilIcon,
   PinIcon,
+  PlusIcon,
+  GitPullRequestIcon,
   ReplyIcon,
   TagIcon,
   ThreadIcon,
   TrashIcon,
   XIcon,
 } from "../../components/icons";
+import { Modal } from "../../components/Modal";
 import {
+  Empty,
   FormError,
   inputClass,
+  listClass,
   primaryButtonClass,
+  secondaryButtonClass,
   Spinner,
   SubmitButton,
   Tip,
 } from "../../components/ui";
+import { Baton, Face, ProjectTile } from "../../components/glyphs";
 import { Select } from "../../components/Select";
 import { api } from "../../lib/api";
 import { copyImage, copyText } from "../../lib/clipboard";
@@ -85,13 +91,14 @@ import {
 import { Markdown, renderMarkdown } from "../../lib/markdown";
 import { markGitHub } from "../github/GitHub";
 import { LinkPreview } from "../../components/LinkPreview";
-import { OpsBanner, opsFrameCls, opsMetaOf } from "../../components/OpsCard";
-import { formatBytes, initials, messagePreview } from "../../lib/text";
+import { OpsBanner, opsMetaOf } from "../../components/OpsCard";
+import { formatBytes, messagePreview } from "../../lib/text";
 import { useProjects } from "../../stores/projects";
 import { isSaved, seedSaved, toggleSaved } from "../../stores/saved";
 import { useSession } from "../../stores/session";
+import { answerQuestion, useTurn } from "../../stores/turn";
 import { useChatStyle, useClock } from "../../stores/theme";
-import { timeAgo, timeUntil } from "../../lib/time";
+import { dayLabel, timeAgo, timeUntil } from "../../lib/time";
 import { refreshUnread } from "../../stores/unread";
 
 const PAGE_SIZE = 50;
@@ -121,7 +128,7 @@ const SLASH_COMMANDS: { name: string; desc: string; args?: string }[] = [
   { name: "bug", desc: "file a bug on the linked GitHub repo", args: "<what's broken>" },
   { name: "enhancement", desc: "file an enhancement on the linked GitHub repo", args: "<what to add>" },
   { name: "silent", desc: "post without notifying anyone", args: "<message>" },
-  { name: "me", desc: "post an action line — /me waves", args: "<action>" },
+  { name: "me", desc: "say what you are doing, such as /me waves", args: "<action>" },
   { name: "tag", desc: "tag your next message", args: "<tag>" },
   { name: "inbox", desc: "jump to your inbox" },
   { name: "overview", desc: "cross-project overview" },
@@ -135,7 +142,7 @@ const SLASH_COMMANDS: { name: string; desc: string; args?: string }[] = [
   { name: "settings", desc: "open settings" },
   { name: "projects", desc: "back to the project list" },
   { name: "clear", desc: "wipe the channel (asks first)" },
-  { name: "new", desc: "fresh start — wipe the channel" },
+  { name: "new", desc: "remove every message in this channel" },
 ];
 
 // Shift+hover expands the toolbar with the heavy actions (pin / copy link /
@@ -179,19 +186,10 @@ type PendingAttachment = {
 // removed, the message sends, or the app reloads.
 const pendingDrafts = new Map<string, PendingAttachment[]>();
 
-// Author palette: deterministic hue per name, Element-style. Token-safe in
-// both themes because these stay readable on bg/surface.
-const AUTHOR_COLORS = [
-  "#0d9488", "#3b82f6", "#8b5cf6", "#db2777",
-  "#ca8a04", "#16a34a", "#f43f5e", "#0ea5e9",
-] as const;
-
+// Names are ink; the avatar carries the colour. A colour the person picked
+// for themselves still wins.
 function authorColor(name: string): string {
-  const custom = nameColorFor(name);
-  if (custom) return custom;
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return AUTHOR_COLORS[h % AUTHOR_COLORS.length] ?? "#0d9488";
+  return nameColorFor(name) ?? "var(--fg)";
 }
 
 function shortTime(iso: string): string {
@@ -203,19 +201,6 @@ function shortTime(iso: string): string {
   });
 }
 
-function dayLabel(iso: string): string {
-  const d = new Date(iso);
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
-}
 
 // Discord-style group header stamp: "Today at 09:03", "Yesterday at 09:03".
 function stamp(iso: string): string {
@@ -224,48 +209,138 @@ function stamp(iso: string): string {
 
 
 
-function MessageAvatar(props: { message: Message; small?: boolean; tiny?: boolean }) {
+function MessageAvatar(props: { message: Message; size?: number }) {
+  const { turn } = useTurn();
   const m = () => props.message;
+  const a = () => m().author;
   // Clicking an avatar opens the author's detail page - user or agent.
-  const href = () => {
-    const a = m().author;
-    if (a.id) return a.kind === "agent" ? `/app/ag/${a.id}` : `/app/u/${a.id}`;
-    return undefined;
-  };
-  const size = () =>
-    props.tiny ? "h-4 w-4" : props.small ? "h-7 w-7" : "h-10 w-10";
-  const avatar = (
-    <Avatar.Root
-      class={`mt-0.5 flex shrink-0 items-center justify-center rounded-full border border-border ${size()}`}
-    >
-      <Avatar.Fallback
-        class={props.tiny ? "text-[7px] font-semibold" : props.small ? "text-[10px] font-semibold" : "text-[13px] font-semibold"}
-        style={{
-          color: authorColor(m().author.name),
-          "background-color": `color-mix(in srgb, ${authorColor(m().author.name)} 14%, transparent)`,
-        }}
-      >
-        {initials(m().author.name)}
-      </Avatar.Fallback>
-      <Avatar.Image
-        src={mediaURL(m().author.avatar_url)}
-        alt=""
-        class="h-full w-full rounded-full object-cover"
-      />
-    </Avatar.Root>
+  const href = () =>
+    a().id ? (a().kind === "agent" ? `/app/ag/${a().id}` : `/app/u/${a().id}`) : undefined;
+  const face = () => (
+    <Face
+      name={a().name}
+      agent={a().kind === "agent"}
+      avatar={a().avatar_url}
+      size={props.size ?? 38}
+      waiting={turn().some((i) => i.id === m().id)}
+    />
   );
   return (
-    <Show when={href()} fallback={avatar} keyed>
+    <Show when={href()} fallback={face()} keyed>
       {(h) => (
         <A
           href={h}
-          onClick={(e) => profileClick(e, m().author.id!, m().author.kind)}
-          aria-label={`Open ${m().author.name}'s profile`}
-          class="shrink-0 rounded-full transition-opacity hover:opacity-80"
+          onClick={(e) => profileClick(e, a().id!, a().kind)}
+          aria-label={`Open ${a().name}'s profile`}
+          class={`shrink-0 self-start transition-opacity hover:opacity-80 ${
+            a().kind === "agent" ? "rounded-md" : "rounded-full"
+          }`}
         >
-          {avatar}
+          {face()}
         </A>
       )}
+    </Show>
+  );
+}
+
+// These two tags are states, not topics: the ask box and the baton say them.
+const STATE_TAGS = new Set(["needs-input", "work-in-progress"]);
+
+function MessageTags(props: { message: Message; onTagClick?: (t: string) => void }) {
+  const tags = () => (props.message.tags ?? []).filter((t) => !STATE_TAGS.has(t));
+  return (
+    <>
+      <Show when={(props.message.tags ?? []).includes("work-in-progress")}>
+        <span class="inline-flex items-center gap-1 self-center text-sm text-muted">
+          <Baton state="working" decorative class="h-4 w-4" />
+          Working on it
+        </span>
+      </Show>
+      <For each={tags()}>
+        {(t) => (
+          <button
+            type="button"
+            onClick={() => props.onTagClick?.(t)}
+            title={`Filter by ${t}`}
+            class={`rounded-full border px-1.5 py-px text-xs font-medium lowercase transition-colors ${tagChip(t).cls}`}
+          >
+            {tagChip(t).label}
+          </button>
+        )}
+      </For>
+    </>
+  );
+}
+
+// A question an agent stopped on. Cyan and answerable when it is yours,
+// a quiet note when it is someone else's.
+function AskBox(props: { message: Message; onReply: (m: Message) => void }) {
+  const { turn } = useTurn();
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const mine = () => {
+    const i = turn().find((x) => x.kind === "question" && x.id === props.message.id);
+    return i?.kind === "question" ? i.question : undefined;
+  };
+  async function pick(option: string) {
+    const q = mine();
+    if (!q) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await answerQuestion(q, option);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Show when={(props.message.tags ?? []).includes("needs-input")}>
+      <Show
+        when={mine()}
+        fallback={
+          <p class="mt-1.5 flex items-center gap-1.5 text-sm text-muted">
+            <Baton state="person" decorative class="h-4 w-4" />
+            Waiting for an answer
+          </p>
+        }
+      >
+        {(q) => (
+          <div class="mt-2 max-w-xl rounded-lg border border-turn/35 bg-turn-soft p-3.5">
+            <p class="flex items-center gap-2 text-base font-semibold">
+              <Baton state="yours" decorative class="h-5 w-5" />
+              {props.message.author.name} is waiting for your answer
+            </p>
+            <div class="mt-2.5 flex flex-wrap gap-2">
+              <For each={q().options}>
+                {(o) => (
+                  <button
+                    type="button"
+                    disabled={busy()}
+                    onClick={() => void pick(o)}
+                    class="rounded-md border border-turn/50 bg-surface px-3 py-1.5 text-left text-base font-semibold transition-colors hover:bg-turn hover:text-turn-on disabled:opacity-50"
+                  >
+                    {o}
+                  </button>
+                )}
+              </For>
+              <button
+                type="button"
+                onClick={() => props.onReply(props.message)}
+                class="link rounded-md px-1.5 py-1.5 text-base font-semibold"
+              >
+                {q().options.length ? "Write another answer" : "Write an answer"}
+              </button>
+            </div>
+            <Show when={failed()}>
+              <p role="alert" class="mt-2 text-sm font-medium text-bad">
+                That did not go through. Try again.
+              </p>
+            </Show>
+          </div>
+        )}
+      </Show>
     </Show>
   );
 }
@@ -288,7 +363,7 @@ function ReplyStrip(props: {
 }) {
   return (
     <div
-      class={`mb-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-muted ${
+      class={`mb-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted ${
         !props.parent.deleted && props.onJump
           ? "-mx-1 w-fit max-w-full cursor-pointer rounded px-1 transition-colors hover:bg-hover"
           : ""
@@ -305,12 +380,11 @@ function ReplyStrip(props: {
         fallback={<span class="italic">Original message was deleted</span>}
       >
         <span
-          class="shrink-0 font-semibold"
-          style={{ color: authorColor(props.parent.author) }}
+          class="shrink-0 font-semibold text-fg"
         >
           {props.parent.author}
         </span>
-        <span class="truncate text-muted/80">{props.parent.preview}</span>
+        <span class="truncate">{messagePreview(props.parent.preview ?? "")}</span>
       </Show>
     </div>
   );
@@ -338,9 +412,9 @@ function ReactionRow(props: {
               type="button"
               title={r.names.join(", ")}
               onClick={() => void toggle(r.emoji)}
-              class={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] transition-colors ${
+              class={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-sm transition-colors ${
                 r.mine
-                  ? "border-accent/60 bg-accent-soft text-accent-ink"
+                  ? "border-border-hi bg-surface-2 text-fg"
                   : "border-border bg-surface text-muted hover:border-border-hi hover:text-fg"
               }`}
             >
@@ -360,36 +434,24 @@ function ReactionRow(props: {
 function ReadByRow(props: { readBy: ReadReceipt[] }) {
   const names = () =>
     props.readBy
-      .map((r) => `${r.name} · ${timeAgo(r.read_at)}`)
+      .map((r) => `${r.name}, ${timeAgo(r.read_at)}`)
       .join("\n");
   return (
     <Show when={props.readBy.length > 0}>
       <div
-        class="mt-1 flex items-center gap-1.5 text-[11px] text-faint"
+        class="mt-1 flex items-center gap-1.5 text-xs text-faint"
         title={names()}
       >
         <span>Seen by</span>
-        <div class="flex -space-x-1">
+        <div class="flex gap-0.5">
           <For each={props.readBy.slice(0, 6)}>
             {(r) => (
-              <Avatar.Root
-                class="flex h-4.5 w-4.5 items-center justify-center rounded-full border border-bg"
-              >
-                <Avatar.Fallback
-                  class="text-[7px] font-semibold"
-                  style={{
-                    color: authorColor(r.name),
-                    "background-color": `color-mix(in srgb, ${authorColor(r.name)} 18%, var(--color-surface))`,
-                  }}
-                >
-                  {initials(r.name)}
-                </Avatar.Fallback>
-                <Avatar.Image
-                  src={mediaURL(r.avatar_url)}
-                  alt={r.name}
-                  class="h-full w-full rounded-full object-cover"
-                />
-              </Avatar.Root>
+              <Face
+                name={r.name}
+                agent
+                avatar={r.avatar_url}
+                size={17}
+              />
             )}
           </For>
         </div>
@@ -411,7 +473,7 @@ function AttachmentView(props: { projectId: string; attachment: Attachment }) {
         <a
           href={url()}
           download={props.attachment.filename}
-          class="inline-flex max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-[13px] transition-colors hover:bg-hover"
+          class="inline-flex max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-base transition-colors hover:bg-hover"
         >
           <FileIcon class="h-4 w-4 shrink-0 text-muted" />
           <span class="truncate">{props.attachment.filename}</span>
@@ -444,7 +506,7 @@ function ImageMenu(props: {
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
   const item =
-    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-fg transition-colors hover:bg-hover";
+    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-base text-fg transition-colors hover:bg-hover";
 
   async function copy() {
     props.onClose();
@@ -598,7 +660,7 @@ function ImageLightbox(props: { url: string | undefined; filename: string }) {
                 onContextMenu={openMenu}
                 class="max-h-[85vh] max-w-full rounded-lg object-contain"
               />
-              <div class="flex items-center gap-3 text-[12px]">
+              <div class="flex items-center gap-3 text-sm">
                 <span class="max-w-[60vw] truncate text-white/70">
                   {props.filename}
                 </span>
@@ -709,7 +771,7 @@ function MessageMoreMenu(props: {
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
   const item =
-    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-fg transition-colors hover:bg-hover";
+    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-base text-fg transition-colors hover:bg-hover";
 
   // Presets evaluated at render: tonight rolls to tomorrow once 20:00
   // has passed; next week is the coming Monday 09:00.
@@ -856,7 +918,7 @@ function MessageMoreMenu(props: {
               fallback={
                 <>
                   <Show when={ghRepos()?.length === 0 && !ghError()}>
-                    <div class="px-2.5 py-2 text-[13px] text-muted">
+                    <div class="px-2.5 py-2 text-base text-muted">
                       No GitHub repository linked to this project
                     </div>
                   </Show>
@@ -876,14 +938,14 @@ function MessageMoreMenu(props: {
                     )}
                   </For>
                   <Show when={ghBusy()}>
-                    <div class="flex items-center gap-2 px-2.5 py-2 text-[13px] text-muted">
+                    <div class="flex items-center gap-2 px-2.5 py-2 text-base text-muted">
                       <Spinner class="h-3.5 w-3.5" />
                       Filing issue…
                     </div>
                   </Show>
                   <Show when={ghError()}>
                     {(e) => (
-                      <div class="px-2.5 py-2 text-[13px] leading-snug text-danger">
+                      <div class="px-2.5 py-2 text-base leading-snug text-danger">
                         {e()}
                       </div>
                     )}
@@ -900,7 +962,7 @@ function MessageMoreMenu(props: {
                 >
                   {markGitHub("", "h-4 w-4 text-faint")}
                   <span class="min-w-0 truncate">
-                    Issue #{issue().number} filed — open
+                    Open issue #{issue().number}
                   </span>
                 </a>
               )}
@@ -924,7 +986,7 @@ function ScheduleSendMenu(props: {
   const [custom, setCustom] = createSignal("");
   const [pending, setPending] = createSignal<ScheduledMessage[]>([]);
   const item =
-    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-fg transition-colors hover:bg-hover";
+    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-base text-fg transition-colors hover:bg-hover";
   createEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") props.onClose();
@@ -982,9 +1044,9 @@ function ScheduleSendMenu(props: {
           props.onClose();
         }}
       />
-      <div class="absolute bottom-full right-0 z-[61] mb-2 w-64 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl">
-        <div class="px-2.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">
-          Schedule send
+      <div class="absolute bottom-full left-0 z-[61] mb-2 w-64 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl">
+        <div class="px-2.5 pb-1 pt-2 text-xs font-semibold text-faint">
+          Send later
         </div>
         <For each={presets()}>
           {(p) => (
@@ -1005,7 +1067,7 @@ function ScheduleSendMenu(props: {
             value={custom()}
             min={new Date(Date.now() + 60_000).toISOString().slice(0, 16)}
             onInput={(e) => setCustom(e.currentTarget.value)}
-            class={`${inputClass} !h-8 flex-1 !px-2 text-[12.5px]`}
+            class={`${inputClass} !h-8 flex-1 !px-2 text-sm`}
           />
           <button
             type="button"
@@ -1014,22 +1076,22 @@ function ScheduleSendMenu(props: {
               const d = customDate();
               if (d) props.onSchedule(d);
             }}
-            class={`${primaryButtonClass} !h-8 rounded-lg text-[12px]`}
+            class={`${primaryButtonClass} !h-8 rounded-lg text-sm`}
           >
             Set
           </button>
         </div>
         <Show when={pending().length > 0}>
-          <div class="border-t border-border px-2.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">
+          <div class="border-t border-border px-2.5 pb-1 pt-2 text-xs font-semibold text-faint">
             Pending
           </div>
           <For each={pending()}>
             {(s) => (
               <div class="group flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover">
                 <div class="min-w-0 flex-1">
-                  <div class="truncate text-[12.5px] text-fg">{s.body}</div>
-                  <div class="text-[10.5px] text-faint">
-                    {new Date(s.send_at).toLocaleString()} · {timeUntil(s.send_at)}
+                  <div class="truncate text-sm text-fg">{s.body}</div>
+                  <div class="text-xs text-faint">
+                    {new Date(s.send_at).toLocaleString()}, {timeUntil(s.send_at)}
                   </div>
                 </div>
                 <button
@@ -1081,23 +1143,23 @@ function EditHistoryPopover(props: {
         }}
       />
       <div class="absolute bottom-full left-0 z-[61] mb-1 w-72 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl">
-        <div class="px-2.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">
+        <div class="px-2.5 pb-1 pt-2 text-xs font-semibold text-faint">
           Edit history
         </div>
-        <Show when={edits() !== null} fallback={<div class="px-2.5 pb-2 text-[12px] text-faint">Loading…</div>}>
+        <Show when={edits() !== null} fallback={<div class="px-2.5 pb-2 text-sm text-faint">Loading…</div>}>
           <Show
             when={edits()!.length > 0}
-            fallback={<div class="px-2.5 pb-2 text-[12px] text-faint">No earlier versions.</div>}
+            fallback={<div class="px-2.5 pb-2 text-sm text-faint">No earlier versions.</div>}
           >
             <div class="max-h-60 overflow-y-auto">
               <For each={edits()}>
                 {(e) => (
                   <div class="border-t border-border/60 px-2.5 py-2 first:border-t-0">
-                    <div class="whitespace-pre-wrap break-words text-[12.5px] text-fg">
+                    <div class="whitespace-pre-wrap break-words text-sm text-fg">
                       {e.body}
                     </div>
-                    <div class="mt-1 text-[10.5px] text-faint">
-                      {e.editor_name ?? "you"} · {new Date(e.edited_at).toLocaleString()}
+                    <div class="mt-1 text-xs text-faint">
+                      {e.editor_name ?? "you"}, {new Date(e.edited_at).toLocaleString()}
                     </div>
                   </div>
                 )}
@@ -1136,7 +1198,8 @@ function ConvertToIssueDialog(props: {
   createEffect(() => {
     if (props.open) {
       // Prefill from the message body, stripped of markdown.
-      setTitle(messagePreview(props.message.body).slice(0, 60));
+      const text = messagePreview(props.message.body);
+      setTitle(text.length > 80 ? text.slice(0, 80).replace(/\s+\S*$/, "") : text);
       setError(null);
       setToGitHub(false);
       setRepoId("");
@@ -1163,7 +1226,7 @@ function ConvertToIssueDialog(props: {
             repoId() || (repos() ?? [])[0]?.id,
           );
         } catch {
-          setError("Issue created — pushing it to GitHub failed");
+          setError("The issue is here, but GitHub did not take it");
           setPending(false);
           navigate(`/app/p/${props.projectId}/i/${issue.id}`);
           return;
@@ -1179,72 +1242,57 @@ function ConvertToIssueDialog(props: {
   }
 
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title="Make it an issue"
+      note="The message is copied into the issue's discussion."
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center p-4 pt-[15vh]">
-          <Dialog.Content class="w-full max-w-md rounded-xl border border-border bg-surface p-4 shadow-lg outline-none">
-            <Dialog.Title class="text-[14px] font-semibold">
-              Convert to issue
-            </Dialog.Title>
-            <Dialog.Description class="mt-1 text-[13px] text-muted">
-              Creates an issue in this project and copies the message into its
-              thread.
-            </Dialog.Description>
-            <form onSubmit={submit} class="mt-3 flex flex-col gap-3">
+        <form onSubmit={submit} class="mt-4 flex flex-col gap-4">
+          <input
+            ref={(el) => requestAnimationFrame(() => el.focus())}
+            type="text"
+            value={title()}
+            onInput={(e) => setTitle(e.currentTarget.value)}
+            placeholder="Issue title"
+            aria-label="Issue title"
+            maxlength={200}
+            class={inputClass}
+          />
+          <Show when={(repos() ?? []).length > 0}>
+            <label class="flex cursor-pointer items-center gap-2 text-base">
               <input
-                ref={(el) => requestAnimationFrame(() => el.focus())}
-                type="text"
-                value={title()}
-                onInput={(e) => setTitle(e.currentTarget.value)}
-                placeholder="Issue title"
-                aria-label="Issue title"
-                maxlength={200}
-                class={inputClass}
+                type="checkbox"
+                checked={toGitHub()}
+                onChange={(e) => setToGitHub(e.currentTarget.checked)}
+                class="h-3.5 w-3.5 accent-fg"
               />
-              <Show when={(repos() ?? []).length > 0}>
-                <label class="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted transition-colors hover:text-fg">
-                  <input
-                    type="checkbox"
-                    checked={toGitHub()}
-                    onChange={(e) => setToGitHub(e.currentTarget.checked)}
-                    class="h-3.5 w-3.5 accent-accent"
-                  />
-                  Also open on GitHub
-                  <Show when={(repos() ?? []).length > 1}>
-                    <Select
-                      ariaLabel="Repository"
-                      value={repoId()}
-                      onChange={setRepoId}
-                      triggerClass={`${inputClass} !h-7 !w-auto !py-0 text-[12px]`}
-                      options={(repos() ?? []).map((r) => ({
-                        value: r.id,
-                        label: `${r.owner}/${r.name}`,
-                      }))}
-                    />
-                  </Show>
-                </label>
+              Also open on GitHub
+              <Show when={(repos() ?? []).length > 1}>
+                <Select
+                  ariaLabel="Repository"
+                  value={repoId()}
+                  onChange={setRepoId}
+                  triggerClass={`${inputClass} !h-7 !w-auto !py-0 text-sm`}
+                  options={(repos() ?? []).map((r) => ({
+                    value: r.id,
+                    label: `${r.owner}/${r.name}`,
+                  }))}
+                />
               </Show>
-              <FormError message={error()} />
-              <div class="flex justify-end gap-2">
-                <Dialog.CloseTrigger
-                  type="button"
-                  class="inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-                >
-                  Cancel
-                </Dialog.CloseTrigger>
-                <SubmitButton pending={pending()}>
-                  {pending() ? "Creating..." : "Create issue"}
-                </SubmitButton>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+            </label>
+          </Show>
+          <FormError message={error()} />
+          <div class="flex justify-end gap-2">
+            <button type="button" onClick={() => props.onOpenChange(false)} class={secondaryButtonClass}>
+              Cancel
+            </button>
+            <SubmitButton pending={pending()}>
+              {pending() ? "Creating" : "Create issue"}
+            </SubmitButton>
+          </div>
+        </form>
+    </Modal>
   );
 }
 
@@ -1281,47 +1329,32 @@ function ClearChatDialog(props: {
   }
 
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title={props.fresh ? "Start a new chat?" : "Clear this chat?"}
+      note="Every message here goes, for everyone, pinned ones and agents' ones too. This cannot be undone."
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center p-4 pt-[15vh]">
-          <Dialog.Content class="w-full max-w-md rounded-xl border border-border bg-surface p-4 shadow-lg outline-none">
-            <Dialog.Title class="text-[14px] font-semibold">
-              {props.fresh ? "Start a new chat" : "Clear chat"}
-            </Dialog.Title>
-            <Dialog.Description class="mt-1 text-[13px] text-muted">
-              Every message in this channel will be removed for everyone —
-              including pinned and agent-posted ones. This cannot be undone.
-            </Dialog.Description>
-            <form onSubmit={submit} class="mt-3">
-              <FormError message={error()} />
-              <div class="mt-3 flex justify-end gap-2">
-                <Dialog.CloseTrigger
-                  type="button"
-                  class="inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-                >
-                  Cancel
-                </Dialog.CloseTrigger>
-                <button
-                  type="submit"
-                  disabled={pending()}
-                  class="inline-flex h-8 items-center justify-center rounded-md bg-red-600 px-3 text-[13px] font-medium text-white transition-colors hover:bg-red-500 disabled:opacity-60"
-                >
-                  {pending()
-                    ? "Clearing…"
-                    : props.fresh
-                      ? "Start fresh"
-                      : "Clear everything"}
-                </button>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+        <form onSubmit={submit} class="mt-3">
+          <FormError message={error()} />
+          <div class="mt-3 flex justify-end gap-2">
+            <button type="button" onClick={() => props.onOpenChange(false)} class={secondaryButtonClass}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={pending()}
+              class={`${primaryButtonClass} !bg-bad !text-bg`}
+            >
+              {pending()
+                ? "Clearing"
+                : props.fresh
+                  ? "Start fresh"
+                  : "Clear everything"}
+            </button>
+          </div>
+        </form>
+    </Modal>
   );
 }
 
@@ -1355,43 +1388,28 @@ function DeleteMessageDialog(props: {
   }
 
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title="Delete this message?"
+      note="It goes for everyone. Replies to it stay, with a note that it was deleted."
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center p-4 pt-[15vh]">
-          <Dialog.Content class="w-full max-w-md rounded-xl border border-border bg-surface p-4 shadow-lg outline-none">
-            <Dialog.Title class="text-[14px] font-semibold">
-              Delete message
-            </Dialog.Title>
-            <Dialog.Description class="mt-1 text-[13px] text-muted">
-              This message will be permanently removed for everyone. Replies
-              to it keep a "deleted" placeholder.
-            </Dialog.Description>
-            <form onSubmit={submit} class="mt-3">
-              <FormError message={error()} />
-              <div class="mt-3 flex justify-end gap-2">
-                <Dialog.CloseTrigger
-                  type="button"
-                  class="inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-                >
-                  Cancel
-                </Dialog.CloseTrigger>
-                <button
-                  type="submit"
-                  disabled={pending()}
-                  class="inline-flex h-8 items-center justify-center rounded-md bg-red-600 px-3 text-[13px] font-medium text-white transition-colors hover:bg-red-500 disabled:opacity-60"
-                >
-                  {pending() ? "Deleting..." : "Delete"}
-                </button>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+        <form onSubmit={submit} class="mt-3">
+          <FormError message={error()} />
+          <div class="mt-3 flex justify-end gap-2">
+            <button type="button" onClick={() => props.onOpenChange(false)} class={secondaryButtonClass}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={pending()}
+              class={`${primaryButtonClass} !bg-bad !text-bg`}
+            >
+              {pending() ? "Deleting" : "Delete"}
+            </button>
+          </div>
+        </form>
+    </Modal>
   );
 }
 
@@ -1432,49 +1450,34 @@ function CreateThreadDialog(props: {
   }
 
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title="Start a thread"
+      note="For a side topic that would get lost in the chat."
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center p-4 pt-[15vh]">
-          <Dialog.Content class="w-full max-w-md rounded-xl border border-border bg-surface p-4 shadow-lg outline-none">
-            <Dialog.Title class="text-[14px] font-semibold">
-              Create thread
-            </Dialog.Title>
-            <Dialog.Description class="mt-1 text-[13px] text-muted">
-              A dedicated conversation under this message, so side topics don't
-              drown the channel.
-            </Dialog.Description>
-            <form onSubmit={submit} class="mt-3 flex flex-col gap-3">
-              <input
-                ref={(el) => requestAnimationFrame(() => el.focus())}
-                type="text"
-                value={title()}
-                onInput={(e) => setTitle(e.currentTarget.value)}
-                placeholder="Thread title (optional)"
-                aria-label="Thread title"
-                maxlength={120}
-                class={inputClass}
-              />
-              <FormError message={error()} />
-              <div class="flex justify-end gap-2">
-                <Dialog.CloseTrigger
-                  type="button"
-                  class="inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-                >
-                  Cancel
-                </Dialog.CloseTrigger>
-                <SubmitButton pending={pending()}>
-                  {pending() ? "Creating..." : "Create thread"}
-                </SubmitButton>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+        <form onSubmit={submit} class="mt-4 flex flex-col gap-4">
+          <input
+            ref={(el) => requestAnimationFrame(() => el.focus())}
+            type="text"
+            value={title()}
+            onInput={(e) => setTitle(e.currentTarget.value)}
+            placeholder="What it is about (optional)"
+            aria-label="Thread title"
+            maxlength={120}
+            class={inputClass}
+          />
+          <FormError message={error()} />
+          <div class="flex justify-end gap-2">
+            <button type="button" onClick={() => props.onOpenChange(false)} class={secondaryButtonClass}>
+              Cancel
+            </button>
+            <SubmitButton pending={pending()}>
+              {pending() ? "Creating" : "Start thread"}
+            </SubmitButton>
+          </div>
+        </form>
+    </Modal>
   );
 }
 
@@ -1517,76 +1520,46 @@ function ForwardDialog(props: {
   }
 
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title="Forward it"
+      note="A copy goes to the other project's chat, under the author's name."
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center p-4 pt-[15vh]">
-          <Dialog.Content class="w-full max-w-md rounded-xl border border-border bg-surface p-4 shadow-lg outline-none">
-            <Dialog.Title class="text-[14px] font-semibold">
-              Forward message
-            </Dialog.Title>
-            <Dialog.Description class="mt-1 text-[13px] text-muted">
-              Share a copy into another project's chat, credited to the
-              original author.
-            </Dialog.Description>
-            <div class="mt-3 max-h-64 overflow-y-auto rounded-lg border border-border">
-              <For
-                each={targets()}
-                fallback={
-                  <p class="px-3 py-4 text-center text-[13px] text-muted">
-                    No other projects to forward to
-                  </p>
-                }
-              >
-                {(p) => (
-                  <button
-                    type="button"
-                    disabled={busyId() !== null}
-                    onClick={() => void forward(p.id)}
-                    class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13.5px] transition-colors hover:bg-hover disabled:opacity-60"
-                  >
-                    <Show
-                      when={p.icon_url}
-                      fallback={
-                        <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[10px] text-muted">
-                          {p.key.slice(0, 2)}
-                        </span>
-                      }
-                    >
-                      {(url) => (
-                        <img
-                          src={mediaURL(url())}
-                          alt=""
-                          class="h-6 w-6 shrink-0 rounded-md object-cover"
-                        />
-                      )}
-                    </Show>
-                    <span class="min-w-0 flex-1 truncate">{p.name}</span>
-                    <Show when={sentTo() === p.id}>
-                      <span class="flex shrink-0 items-center gap-1 text-[12px] text-accent-ink">
-                        <CheckIcon class="h-3.5 w-3.5" /> Sent
-                      </span>
-                    </Show>
-                  </button>
-                )}
-              </For>
-            </div>
-            <FormError message={error()} />
-            <div class="mt-3 flex justify-end">
-              <Dialog.CloseTrigger
+        <div class="mt-4 max-h-72 overflow-y-auto rounded-xl border border-border">
+          <For
+            each={targets()}
+            fallback={
+              <p class="px-3 py-4 text-center text-base text-muted">
+                You are not in any other project
+              </p>
+            }
+          >
+            {(p) => (
+              <button
                 type="button"
-                class="inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+                disabled={busyId() !== null}
+                onClick={() => void forward(p.id)}
+                class="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-md transition-colors hover:bg-hover disabled:opacity-60"
               >
-                Done
-              </Dialog.CloseTrigger>
-            </div>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+                <ProjectTile project={p} size={24} />
+                <span class="min-w-0 flex-1 truncate">{p.name}</span>
+                <Show when={sentTo() === p.id}>
+                  <span class="flex shrink-0 items-center gap-1 text-sm text-fg">
+                    <CheckIcon class="h-3.5 w-3.5" /> Sent
+                  </span>
+                </Show>
+              </button>
+            )}
+          </For>
+        </div>
+        <FormError message={error()} />
+        <div class="mt-3 flex justify-end">
+          <button type="button" onClick={() => props.onOpenChange(false)} class={secondaryButtonClass}>
+            Done
+          </button>
+        </div>
+    </Modal>
   );
 }
 
@@ -1595,7 +1568,6 @@ function ForwardDialog(props: {
 function ThreadNoticeRow(props: {
   message: Message;
   onOpenThread?: (t: ThreadSummary) => void;
-  onOpenThreads?: () => void;
 }) {
   const m = () => props.message;
   const ref = () => (m().mentions ?? []).find((r) => r.kind === "thread");
@@ -1610,45 +1582,20 @@ function ThreadNoticeRow(props: {
     }
   };
   return (
-    <div class="group relative flex items-center gap-2 px-4 py-1 text-[12.5px] text-muted hover:bg-hover/60">
-      <MessageAvatar message={m()} small />
-      <Show
-        when={m().author.kind === "user" && m().author.id}
-        fallback={
-          <span class="font-medium" style={{ color: authorColor(m().author.name) }}>
-            {m().author.name}
-          </span>
-        }
-      >
-        <A
-          href={`/app/u/${m().author.id}`}
-          onClick={(e) => profileClick(e, m().author.id!, "user")}
-          class="font-medium hover:underline"
-          style={{ color: authorColor(m().author.name) }}
-        >
-          {m().author.name}
-        </A>
-      </Show>
-      <span>started a thread:</span>
-      <button
-        type="button"
-        onClick={open}
-        class="max-w-[360px] truncate font-medium text-accent hover:underline"
-      >
-        {ref()?.label || "thread"}
-      </button>
-      <Show when={props.onOpenThreads}>
-        <span class="text-faint">·</span>
-        <button
-          type="button"
-          onClick={() => props.onOpenThreads?.()}
-          class="text-faint transition-colors hover:text-fg"
-        >
-          See all threads
+    <div class="group relative flex items-center gap-3 px-4 py-1.5 text-sm text-muted">
+      <span class="flex w-[38px] shrink-0 justify-end">
+        <MessageAvatar message={m()} size={22} />
+      </span>
+      <p class="flex min-w-0 flex-1 gap-1">
+        <span class="shrink-0">
+          <span class="font-semibold text-fg">{m().author.name}</span> started a thread:
+        </span>
+        <button type="button" onClick={open} class="link min-w-0 truncate font-semibold">
+          {messagePreview(ref()?.label ?? "") || "open it"}
         </button>
-      </Show>
-      <span class="ml-auto shrink-0 text-[11px] text-faint">
-        {stamp(m().created_at)}
+      </p>
+      <span class="shrink-0 text-xs text-faint" title={stamp(m().created_at)}>
+        {shortTime(m().created_at)}
       </span>
     </div>
   );
@@ -1666,7 +1613,6 @@ function MessageRow(props: {
   onDeleted: (id: string) => void;
   onJumpTo?: (messageId: string) => void;
   onOpenThread?: (t: ThreadSummary) => void;
-  onOpenThreads?: () => void;
   onTagClick?: (tag: string) => void;
   onAskAgent?: (m: Message, agent: Mentionables["agents"][number]) => void;
 }) {
@@ -1912,6 +1858,7 @@ function MessageRow(props: {
   const hold = createTouchHold(() => {
     if (!touchStart || swipeActive) return;
     suppressRowClick = true;
+    sawGesture();
     setTapped(true);
     navigator.vibrate?.(8);
   });
@@ -1962,6 +1909,7 @@ function MessageRow(props: {
       const intent = horizontalSwipe(dx, 0);
       if (swipeActive && intent === "right") {
         props.onReply(m());
+        sawGesture();
         didSwipe = true;
       } else if (swipeActive && intent === "left") {
         const thread = m().thread;
@@ -2002,7 +1950,6 @@ function MessageRow(props: {
       <ThreadNoticeRow
         message={m()}
         onOpenThread={props.onOpenThread}
-        onOpenThreads={props.onOpenThreads}
       />
     );
   }
@@ -2011,14 +1958,14 @@ function MessageRow(props: {
     <div class="relative">
       <div
         aria-hidden="true"
-        class="pointer-events-none absolute inset-y-0 left-3 z-0 flex items-center text-accent-ink"
+        class="pointer-events-none absolute inset-y-0 left-3 z-0 flex items-center text-fg"
         style={{ opacity: swipeX() > 12 ? "1" : "0" }}
       >
         <ReplyIcon class="h-4 w-4" />
       </div>
       <div
         aria-hidden="true"
-        class="pointer-events-none absolute inset-y-0 right-3 z-0 flex items-center text-accent-ink"
+        class="pointer-events-none absolute inset-y-0 right-3 z-0 flex items-center text-fg"
         style={{ opacity: swipeX() < -12 ? "1" : "0" }}
       >
         <ThreadIcon class="h-4 w-4" />
@@ -2066,9 +2013,9 @@ function MessageRow(props: {
         <Show
           when={!props.grouped}
           fallback={
-            <div class="w-10 shrink-0 text-right">
+            <div class="flex w-[38px] shrink-0 justify-end">
               <span
-                class="text-[10px] leading-[22px] text-faint opacity-0 transition-opacity group-hover:opacity-100"
+                class="whitespace-nowrap text-xs leading-[22px] text-faint opacity-0 transition-opacity group-hover:opacity-100"
                 title={new Date(m().created_at).toLocaleString()}
               >
                 {shortTime(m().created_at)}
@@ -2086,19 +2033,19 @@ function MessageRow(props: {
                 editing() ? "w-full" : "max-w-[78%]"
               } ${
                 mine()
-                  ? "rounded-br-md bg-accent-soft"
+                  ? "rounded-br-md bg-surface-2"
                   : "rounded-bl-md border border-border bg-surface"
               }`
             : "min-w-0 flex-1"
         }
       >
         <Show when={!props.grouped && !bubbles()}>
-          <div class="flex items-baseline gap-2">
+          <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <Show
               when={m().author.id}
               fallback={
                 <span
-                  class="text-[14.5px] font-semibold"
+                  class="text-md font-semibold"
                   style={{ color: authorColor(m().author.name) }}
                 >
                   {m().author.name}
@@ -2114,32 +2061,19 @@ function MessageRow(props: {
                 onClick={(e) =>
                   profileClick(e, m().author.id!, m().author.kind)
                 }
-                class="text-[14.5px] font-semibold hover:underline"
+                class="text-md font-semibold hover:underline"
                 style={{ color: authorColor(m().author.name) }}
               >
                 {m().author.name}
               </A>
             </Show>
             <Show when={m().author.kind === "agent"}>
-              <span class="rounded bg-accent-soft px-1 py-px font-mono text-[9.5px] font-semibold uppercase tracking-wide text-accent-ink">
-                agent
-              </span>
+              <span class="sr-only">agent</span>
             </Show>
-            <For each={m().tags ?? []}>
-              {(t) => (
-                <button
-                  type="button"
-                  onClick={() => props.onTagClick?.(t)}
-                  title={`Filter by ${t}`}
-                  class={`rounded-full border px-1.5 py-px font-mono text-[9.5px] font-medium lowercase tracking-wide transition-colors ${tagChip(t).cls}`}
-                >
-                  {tagChip(t).label}
-                </button>
-              )}
-            </For>
+            <MessageTags message={m()} onTagClick={props.onTagClick} />
             <Show when={!bubbles()}>
               <span
-                class="text-[11.5px] text-faint"
+                class="text-sm text-faint"
                 title={new Date(m().created_at).toLocaleString()}
               >
                 {stamp(m().created_at)}
@@ -2148,30 +2082,19 @@ function MessageRow(props: {
           </div>
         </Show>
         <Show when={bubbles() && (m().tags ?? []).length > 0}>
-          <div class="mb-0.5 flex flex-wrap gap-1">
-            <For each={m().tags ?? []}>
-              {(t) => (
-                <button
-                  type="button"
-                  onClick={() => props.onTagClick?.(t)}
-                  title={`Filter by ${t}`}
-                  class={`rounded-full border px-1.5 py-px font-mono text-[9.5px] font-medium lowercase tracking-wide transition-colors ${tagChip(t).cls}`}
-                >
-                  {tagChip(t).label}
-                </button>
-              )}
-            </For>
+          <div class="mb-0.5 flex flex-wrap gap-1.5">
+            <MessageTags message={m()} onTagClick={props.onTagClick} />
           </div>
         </Show>
         <Show when={m().pinned_at}>
-          <div class="mb-0.5 flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-faint">
+          <div class="mb-0.5 flex items-center gap-1 text-xs font-semibold text-faint">
             <PinIcon class="h-3 w-3" />
             Pinned
           </div>
         </Show>
         <Show when={m().forwarded} keyed>
           {(f) => (
-            <div class="mb-0.5 flex items-center gap-1.5 text-[12px] italic text-muted">
+            <div class="mb-0.5 flex items-center gap-1.5 text-sm italic text-muted">
               <ForwardIcon class="h-3 w-3 shrink-0 text-faint" />
               <span class="truncate">
                 Forwarded from <span class="font-medium not-italic">{f.author}</span>
@@ -2186,21 +2109,28 @@ function MessageRow(props: {
           when={editing()}
           fallback={
             <>
-              <Show when={opsMetaOf(m())} keyed>
+              <Show
+                when={opsMetaOf(m())}
+                keyed
+                fallback={
+                  <Show when={m().body.trim().length > 0}>
+                    <Markdown
+                      body={m().body}
+                      projectId={props.projectId}
+                      mentions={m().mentions}
+                    />
+                  </Show>
+                }
+              >
                 {(meta) => (
-                  <div
-                    class={`my-1 max-w-xl rounded-lg border-l-[3px] px-3 py-2 ${opsFrameCls(meta)}`}
-                  >
+                  <div class="my-1 max-w-xl rounded-xl border border-border bg-surface px-4 py-3">
                     <OpsBanner meta={meta} />
+                    {/* The server puts `kind` before the text; the card already says it. */}
+                    <Show when={m().body.replace(/^`[^`]*`\s*/, "").trim()}>
+                      {(text) => <Markdown body={text()} projectId={props.projectId} class="mt-2" />}
+                    </Show>
                   </div>
                 )}
-              </Show>
-              <Show when={m().body.trim().length > 0}>
-                <Markdown
-                  body={m().body}
-                  projectId={props.projectId}
-                  mentions={m().mentions}
-                />
               </Show>
               <Show when={firstLink(m().body)}>
                 {(url) => <LinkPreview url={url()} />}
@@ -2211,7 +2141,7 @@ function MessageRow(props: {
                     type="button"
                     title="View edit history"
                     onClick={() => setHistOpen(true)}
-                    class="text-[10.5px] text-faint transition-colors hover:text-fg hover:underline"
+                    class="text-xs text-faint transition-colors hover:text-fg hover:underline"
                   >
                     (edited)
                   </button>
@@ -2225,16 +2155,16 @@ function MessageRow(props: {
               </Show>
               <Show when={m().silent}>
                 <span
-                  class="ml-1 align-middle text-[10.5px] text-faint italic"
-                  title="Silent update — no notification was sent"
+                  class="text-sm text-faint"
+                  title="Sent quietly, nobody was notified"
                 >
-                  (silent)
+                  Sent quietly
                 </span>
               </Show>
             </>
           }
         >
-          <div class="mt-1 rounded-xl border border-accent/50 bg-surface p-1.5">
+          <div class="mt-1 rounded-xl border border-border-hi bg-surface p-1.5">
             <textarea
               ref={(el) => {
                 editEl = el;
@@ -2263,7 +2193,7 @@ function MessageRow(props: {
                 }
               }}
               onPaste={onEditPaste}
-              class="max-h-80 w-full resize-none bg-transparent px-2 py-1.5 text-[14px] leading-6 outline-none"
+              class="max-h-80 w-full resize-none bg-transparent px-2 py-1.5 text-md leading-6 outline-none"
             />
             <Show when={editFiles().length > 0}>
               <ul class="mt-1 flex flex-col gap-1.5 px-1">
@@ -2277,7 +2207,7 @@ function MessageRow(props: {
                 </For>
               </ul>
             </Show>
-            <div class="flex items-center justify-between gap-2 px-1.5 pb-0.5 pt-1 text-[10.5px] text-faint">
+            <div class="flex items-center justify-between gap-2 px-1.5 pb-0.5 pt-1 text-xs text-faint">
               <div class="flex items-center gap-1">
                 <button
                   type="button"
@@ -2288,10 +2218,10 @@ function MessageRow(props: {
                 >
                   <PaperclipIcon class="h-3.5 w-3.5" />
                 </button>
-                <span>Esc to cancel · Enter to save</span>
+                <span>Enter saves, Esc cancels</span>
               </div>
               <Show when={editError()}>
-                <span class="text-red-500">{editError()}</span>
+                <span class="text-bad">{editError()}</span>
               </Show>
             </div>
             <input
@@ -2308,6 +2238,7 @@ function MessageRow(props: {
             />
           </div>
         </Show>
+        <AskBox message={m()} onReply={props.onReply} />
         <Show when={m().attachments.length > 0}>
           <div class="mt-1.5 flex flex-wrap items-center gap-2">
             <For each={m().attachments}>
@@ -2328,14 +2259,12 @@ function MessageRow(props: {
             <button
               type="button"
               onClick={() => props.onOpenThread?.(t)}
-              class="mt-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] font-medium text-accent-ink transition-colors hover:bg-hover"
+              class="mt-1.5 flex max-w-full items-center gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5 text-sm font-semibold text-fg shadow-sm transition-colors hover:border-border-hi"
             >
-              <ThreadIcon class="h-3.5 w-3.5" />
-              <span class="truncate">
-                {t.title || "Thread"}
-              </span>
-              <span class="text-faint">
-                · {t.reply_count} {t.reply_count === 1 ? "reply" : "replies"}
+              <ThreadIcon class="h-3.5 w-3.5 shrink-0 text-muted" />
+              <span class="truncate">{messagePreview(t.title ?? "") || "Thread"}</span>
+              <span class="shrink-0 font-normal text-muted">
+                {t.reply_count} {t.reply_count === 1 ? "reply" : "replies"}
               </span>
             </button>
           )}
@@ -2344,11 +2273,11 @@ function MessageRow(props: {
           {/* Author signature: avatar + name anchored to the bottom of the
               bubble so the sender is visible even in a long group. */}
           <div
-            class={`mt-1 flex items-center gap-1.5 text-[10px] leading-3 text-faint ${
+            class={`mt-1 flex items-center gap-1.5 text-xs leading-3 text-faint ${
               mine() ? "flex-row-reverse" : ""
             }`}
           >
-            <MessageAvatar message={m()} tiny />
+            <MessageAvatar message={m()} size={18} />
             <Show
               when={m().author.id}
               fallback={
@@ -2374,9 +2303,7 @@ function MessageRow(props: {
               </A>
             </Show>
             <Show when={m().author.kind === "agent"}>
-              <span class="rounded bg-accent-soft px-1 py-px font-mono text-[8.5px] font-semibold uppercase tracking-wide text-accent-ink">
-                agent
-              </span>
+              <span class="sr-only">agent</span>
             </Show>
             <Show when={m().edited_at}>
               <span class="relative">
@@ -2428,7 +2355,7 @@ function MessageRow(props: {
               title={`React ${emoji}`}
               aria-label={`React with ${emoji}`}
               onClick={() => void react(emoji)}
-              class={`${toolBtn} text-[14px]`}
+              class={`${toolBtn} text-md`}
             >
               {emoji}
             </button>
@@ -2473,7 +2400,7 @@ function MessageRow(props: {
             onClick={() => void copyLink()}
             class={toolBtn}
           >
-            <Show when={!copied()} fallback={<CheckIcon class="h-4 w-4 text-accent-ink" />}>
+            <Show when={!copied()} fallback={<CheckIcon class="h-4 w-4 text-fg" />}>
               <LinkIcon class="h-4 w-4" />
             </Show>
           </button>
@@ -2493,7 +2420,7 @@ function MessageRow(props: {
             onClick={() => void copyId()}
             class={toolBtn}
           >
-            <Show when={!copiedId()} fallback={<CheckIcon class="h-4 w-4 text-accent-ink" />}>
+            <Show when={!copiedId()} fallback={<CheckIcon class="h-4 w-4 text-fg" />}>
               <TagIcon class="h-4 w-4" />
             </Show>
           </button>
@@ -2561,7 +2488,7 @@ function MessageRow(props: {
             onClick={() => setDeleteOpen(true)}
             title="Delete message"
             aria-label="Delete message"
-            class={`${toolBtn} hover:!text-red-500`}
+            class={`${toolBtn} hover:!text-bad`}
           >
             <TrashIcon class="h-4 w-4" />
           </button>
@@ -2655,7 +2582,7 @@ function QueuedAttachment(props: { placeholderId: string }) {
         <Show
           when={f().type.startsWith("image/")}
           fallback={
-            <span class="inline-flex max-w-full items-center gap-2 rounded-lg border border-dashed border-amber-500/40 bg-surface px-3 py-2 text-[13px]">
+            <span class="inline-flex max-w-full items-center gap-2 rounded-lg border border-dashed border-warn/40 bg-surface px-3 py-2 text-base">
               <FileIcon class="h-4 w-4 shrink-0 text-muted" />
               <span class="truncate">{f().name}</span>
               <span class="shrink-0 text-muted">{formatBytes(f().size)}</span>
@@ -2692,42 +2619,27 @@ function QueuedRow(props: {
       }`}
     >
       <Show when={!bubbles()}>
-        <Avatar.Root class="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border">
-          <Avatar.Fallback
-            class="text-[13px] font-semibold"
-            style={{
-              color: authorColor(props.meName),
-              "background-color": `color-mix(in srgb, ${authorColor(props.meName)} 14%, transparent)`,
-            }}
-          >
-            {initials(props.meName)}
-          </Avatar.Fallback>
-          <Avatar.Image
-            src={mediaURL(props.meAvatar)}
-            alt=""
-            class="h-full w-full rounded-full object-cover"
-          />
-        </Avatar.Root>
+        <Face name={props.meName} avatar={props.meAvatar} size={38} />
       </Show>
       <div
         class={
           bubbles()
-            ? "min-w-0 max-w-[78%] rounded-2xl rounded-br-md border border-dashed border-amber-500/50 bg-accent-soft px-3 py-1.5"
+            ? "min-w-0 max-w-[78%] rounded-2xl rounded-br-md border border-dashed border-warn/50 bg-surface-2 px-3 py-1.5"
             : "min-w-0 flex-1"
         }
       >
         <div class="flex flex-wrap items-baseline gap-2">
           <Show when={!bubbles()}>
             <span
-              class="text-[14.5px] font-semibold"
+              class="text-md font-semibold"
               style={{ color: authorColor(props.meName) }}
             >
               {props.meName}
             </span>
           </Show>
-          <span class="inline-flex items-center gap-1 rounded border border-amber-500/40 px-1 py-px text-[9.5px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+          <span class="inline-flex items-center gap-1 rounded border border-warn/40 px-1 py-px text-xs font-semibold text-warn">
             <ClockIcon class="h-2.5 w-2.5" />
-            Queued — sends on reconnect
+            Queued, sends on reconnect
           </span>
         </div>
         <Show when={q().body.trim().length > 0}>
@@ -2743,7 +2655,7 @@ function QueuedRow(props: {
               0
             }
           >
-            <p class="flex items-center gap-1.5 text-[12px] italic text-muted">
+            <p class="flex items-center gap-1.5 text-sm italic text-muted">
               <PaperclipIcon class="h-3 w-3" />
               {q().attachmentIds.filter((id) => !id.startsWith("att:")).length}{" "}
               attachment
@@ -2761,7 +2673,7 @@ function QueuedRow(props: {
         title="Discard queued message"
         aria-label="Discard queued message"
         onClick={() => void removeOutboxEntry(q().entryId)}
-        class="absolute right-3 top-1 rounded-md p-1 text-faint opacity-0 transition-opacity hover:bg-hover hover:text-red-500 group-hover:opacity-100"
+        class="absolute right-3 top-1 rounded-md p-1 text-faint opacity-0 transition-opacity hover:bg-hover hover:text-bad group-hover:opacity-100"
       >
         <XIcon class="h-3.5 w-3.5" />
       </button>
@@ -2776,20 +2688,19 @@ function PendingChip(props: {
 }) {
   const item = () => props.item;
   const meta = () => {
-    const ext = item().file.name.split(".").pop()?.toUpperCase() ?? "FILE";
     if (item().status === "error") {
       return item().error ?? "Upload failed";
     }
     const size = formatBytes(item().file.size || item().size || 0);
-    if (item().status === "queued") return `${size} · ${ext} · queued`;
+    if (item().status === "queued") return `${size}, queued`;
     return item().status === "uploading"
-      ? "uploading…"
-      : `${size} · ${ext} · ready`;
+      ? "Uploading"
+      : size;
   };
   return (
     <li
       class={`flex items-center gap-3 rounded-xl border bg-surface py-1.5 pl-1.5 pr-2 ${
-        item().status === "error" ? "border-red-500/50" : "border-border"
+        item().status === "error" ? "border-bad/50" : "border-border"
       }`}
     >
       <Show
@@ -2816,12 +2727,12 @@ function PendingChip(props: {
         )}
       </Show>
       <div class="min-w-0">
-        <p class="truncate text-[13px] font-medium leading-tight">
+        <p class="truncate text-base font-medium leading-tight">
           {item().file.name}
         </p>
         <p
-          class={`mt-0.5 flex items-center gap-1.5 text-[11.5px] leading-tight ${
-            item().status === "error" ? "text-red-500" : "text-muted"
+          class={`mt-0.5 flex items-center gap-1.5 text-sm leading-tight ${
+            item().status === "error" ? "text-bad" : "text-muted"
           }`}
         >
           <Show when={item().status === "uploading"}>
@@ -2834,7 +2745,7 @@ function PendingChip(props: {
         type="button"
         onClick={props.onRemove}
         aria-label={`Remove ${item().file.name}`}
-        class="ml-1 shrink-0 rounded-md p-1.5 text-muted transition-colors hover:bg-hover hover:text-red-500"
+        class="ml-1 shrink-0 rounded-md p-1.5 text-muted transition-colors hover:bg-hover hover:text-bad"
       >
         <XIcon class="h-3.5 w-3.5" />
       </button>
@@ -2846,7 +2757,7 @@ function PendingChip(props: {
 // row server-side. Confirmed via the shared destructive modal.
 async function expireThreadNow(t: { id: string; title?: string | null }) {
   const ok = await confirmDestructive({
-    title: `Delete thread "${t.title || "Thread"}"`,
+    title: `Delete thread "${messagePreview(t.title ?? "") || "Thread"}"`,
     body: "The thread and its replies are removed permanently.",
     confirmLabel: "Delete thread",
   });
@@ -2885,99 +2796,165 @@ function ThreadsModal(props: {
     refetch(); // listThreads sweeps expired rows
   }
   return (
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") props.onClose();
-      }}
-    >
-      <div class="flex max-h-[80vh] w-full max-w-lg flex-col rounded-xl border border-border bg-surface shadow-xl">
-        <div class="flex items-center justify-between border-b border-border px-5 py-3">
-          <h2 class="flex items-center gap-2 text-[14px] font-semibold">
-            <ThreadIcon class="h-4 w-4" /> Threads
-          </h2>
-          <button
-            type="button"
-            onClick={props.onClose}
-            aria-label="Close"
-            class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <XIcon class="h-4 w-4" />
-          </button>
-        </div>
-        <div class="min-h-0 flex-1 overflow-y-auto">
-          <Show
-            when={threads.latest}
+    <Modal wide open onClose={props.onClose} title="Threads" note="The newest reply is first.">
+      <Show
+        when={threads.latest}
+        fallback={
+          <div class="flex justify-center py-12">
+            <Spinner />
+          </div>
+        }
+      >
+        <ul class={`${listClass} mt-5`}>
+          <For
+            each={threads()}
             fallback={
-              <div class="flex justify-center py-12">
-                <Spinner class="h-4 w-4" />
-              </div>
+              <li>
+                <Empty title="No threads yet" note="Start one from any message, for a side topic that would get lost here." />
+              </li>
             }
           >
-            <ul class="divide-y divide-border">
-              <For
-                each={threads()}
-                fallback={
-                  <li class="px-5 py-10 text-center text-[13px] text-muted">
-                    No threads yet — start one from a message.
-                  </li>
-                }
-              >
-                {(t) => (
-                  <li class="group flex items-center transition-colors hover:bg-hover">
-                    <button
-                      type="button"
-                      onClick={() => props.onPick(t)}
-                      class="block min-w-0 flex-1 px-5 py-3 text-left"
-                    >
-                      <div class="flex items-baseline gap-2">
-                        <span class="min-w-0 flex-1 truncate text-[13.5px] font-medium">
-                          {t.title || "Thread"}
-                        </span>
-                        <span class="shrink-0 text-[11px] text-faint">
-                          {timeAgo(t.last_reply_at ?? t.created_at)}
-                        </span>
-                      </div>
-                      <p class="mt-0.5 truncate text-[12px] text-muted">
-                        {t.reply_count}{" "}
-                        {t.reply_count === 1 ? "reply" : "replies"}
-                        {t.expires_at
-                          ? ` · expires ${timeUntil(t.expires_at)}`
-                          : ""}
-                        {t.parent?.preview
-                          ? ` · ${t.parent?.author ?? ""}: ${t.parent?.preview}`
-                          : ""}
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete thread ${t.title ?? ""}`}
-                      title="Delete thread"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void remove(t);
-                      }}
-                      class="mr-3 shrink-0 rounded p-1 text-faint opacity-0 transition-opacity hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100"
-                    >
-                      <TrashIcon class="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
+            {(t) => (
+              <li class="group flex items-center transition-colors hover:bg-hover">
+                <button type="button" onClick={() => props.onPick(t)} class="block min-w-0 flex-1 py-3 pl-4 text-left">
+                  <span class="flex items-baseline gap-3">
+                    <span class="min-w-0 flex-1 truncate text-md font-medium">
+                      {messagePreview(t.title ?? "") || "Thread"}
+                    </span>
+                    <span class="shrink-0 text-base text-muted">{timeAgo(t.last_reply_at ?? t.created_at)}</span>
+                  </span>
+                  <span class="mt-0.5 block truncate text-base text-muted">
+                    {t.reply_count} {t.reply_count === 1 ? "reply" : "replies"}
+                    {t.expires_at ? `, closes ${timeUntil(t.expires_at)}` : ""}
+                    {t.parent?.preview
+                      ? `. From ${t.parent.author ?? "a message"}: ${messagePreview(t.parent.preview)}`
+                      : ""}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete thread ${t.title ?? ""}`}
+                  title="Delete thread"
+                  onClick={() => void remove(t)}
+                  class="mx-2 grid h-8 w-8 shrink-0 place-items-center rounded-md text-faint opacity-0 transition-opacity hover:text-bad focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+                >
+                  <TrashIcon class="h-4 w-4" />
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </Modal>
+  );
+}
+
+type AgentRef = Mentionables["agents"][number];
+
+function HandToList(props: {
+  agents: AgentRef[];
+  value?: string;
+  onPick: (a: AgentRef | null) => void;
+}) {
+  return (
+    <>
+      <For each={props.agents}>
+        {(a) => (
+          <button
+            type="button"
+            aria-pressed={props.value === a.id}
+            onClick={() => props.onPick(props.value === a.id ? null : a)}
+            class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-base text-fg transition-colors hover:bg-hover"
+          >
+            <Face name={a.name} agent size={22} />
+            <span class="min-w-0 flex-1 truncate">Hand to {a.name}</span>
+            <Show when={props.value === a.id}><CheckIcon class="h-4 w-4" /></Show>
+          </button>
+        )}
+      </For>
+      <Show when={props.value}>
+        <button
+          type="button"
+          onClick={() => props.onPick(null)}
+          class="flex w-full items-center rounded-md px-2.5 py-1.5 text-base text-muted transition-colors hover:bg-hover hover:text-fg"
+        >
+          Nobody, just say it
+        </button>
+      </Show>
+    </>
+  );
+}
+
+function HandTo(props: {
+  agents: AgentRef[];
+  value?: AgentRef;
+  onPick: (a: AgentRef | null) => void;
+}) {
+  const [open, setOpen] = createSignal(false);
+  let el: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!open()) return;
+    const down = (e: PointerEvent) => {
+      if (el && !el.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key);
+    onCleanup(() => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key);
+    });
+  });
+  return (
+    <div class="relative hidden sm:block" ref={(node) => (el = node)}>
+      <button
+        type="button"
+        aria-expanded={open()}
+        onClick={() => setOpen((v) => !v)}
+        class={`flex h-9 items-center gap-2 rounded-md px-2.5 text-base font-semibold transition-colors hover:bg-hover ${
+          props.value ? "text-fg" : "text-muted hover:text-fg"
+        }`}
+      >
+        <Show when={props.value} fallback={<Baton state="open" decorative class="h-4.5 w-4.5" />}>
+          {(a) => <Face name={a().name} agent size={22} />}
+        </Show>
+        {props.value ? `Handing to ${props.value.name}` : "Hand to an agent"}
+      </button>
+      <Show when={open()}>
+        <div class="absolute bottom-full left-0 z-40 mb-1.5 max-h-72 w-60 overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-xl">
+          <HandToList
+            agents={props.agents}
+            value={props.value?.id}
+            onPick={(a) => {
+              setOpen(false);
+              props.onPick(a);
+            }}
+          />
         </div>
-      </div>
+      </Show>
     </div>
   );
+}
+
+// The phone hint goes away once someone has used a gesture.
+const [gesturesSeen, setGesturesSeen] = createSignal(
+  localStorage.getItem("relay.gesturesSeen") === "1",
+);
+function sawGesture() {
+  if (gesturesSeen()) return;
+  localStorage.setItem("relay.gesturesSeen", "1");
+  setGesturesSeen(true);
 }
 
 function ConversationThread(props: {
   conversationId: string;
   projectId: string;
+  /** What the composer says it is talking to. */
+  label?: string;
+  /** Part of a larger page: no thread index, and it does not take the focus. */
+  embedded?: boolean;
   onOpenThread?: (t: ThreadSummary) => void;
 }) {
   const session = useSession();
@@ -3707,7 +3684,7 @@ function ConversationThread(props: {
           out.push({
             icon: "agent",
             label: a.name,
-            sub: `agent · ${a.slug}`,
+            sub: "agent",
             insert: `@agent:${a.slug}`,
           });
         }
@@ -3783,7 +3760,7 @@ function ConversationThread(props: {
     requestAnimationFrame(autogrow);
     // Entering a chat puts the caret in the composer — pointer:fine only,
     // so touch devices don't get a surprise keyboard.
-    if (window.matchMedia("(pointer: fine)").matches) {
+    if (!props.embedded && window.matchMedia("(pointer: fine)").matches) {
       requestAnimationFrame(() => inputEl?.focus());
     }
   });
@@ -3966,7 +3943,7 @@ function ConversationThread(props: {
           // notice itself.
           const rootId = replyTo()?.id ?? messages().at(-1)?.id;
           if (!rootId) {
-            setSendError("Nothing to thread yet — send a message first");
+            setSendError("Send a message first. A thread starts from one.");
             return;
           }
           setSending(true);
@@ -4267,41 +4244,72 @@ function ConversationThread(props: {
     }
   }
 
+  // "Hand to" is a mention at the front of the draft: mentioning an agent is
+  // what wakes it, so the control and typing @ stay the same thing.
+  const handedTo = () =>
+    mentionables()?.agents.find((a) =>
+      new RegExp(`(^|\\s)@agent:${a.slug}(?![\\w-])`).test(draft()),
+    );
+  function handTo(agent: Mentionables["agents"][number] | null) {
+    const cur = handedTo();
+    const bare = cur
+      ? draft().replace(new RegExp(`(^|\\s)@agent:${cur.slug}(?![\\w-])\\s?`), "$1")
+      : draft();
+    setDraft(agent ? `@agent:${agent.slug} ${bare}` : bare);
+    queueMicrotask(() => {
+      inputEl?.focus();
+      inputEl?.setSelectionRange(draft().length, draft().length);
+      autogrow();
+    });
+  }
+  const projects = useProjects();
+  const place = () =>
+    props.label ??
+    (props.onOpenThread
+      ? (projects.projects()?.find((p) => p.id === props.projectId)?.name ?? "the channel")
+      : "this thread");
+
   return (
     <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <Show when={newBelow() > 0}>
         <button
           type="button"
-          class="absolute bottom-24 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-[12px] font-semibold text-white shadow-lg transition-transform hover:scale-[1.03]"
+          class="absolute bottom-24 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-fg px-3 py-1.5 text-sm font-semibold text-bg shadow-lg transition-transform hover:scale-[1.03]"
           onClick={() => {
             stickToBottom = true;
             setNewBelow(0);
             scrollEl?.scrollTo({ top: scrollEl.scrollHeight });
           }}
         >
-          <span class="rounded-full bg-white/25 px-1.5 font-mono text-[10.5px]">
-            {newBelow()}
-          </span>
-          New messages ↓
+          {newBelow()} new {newBelow() === 1 ? "message" : "messages"}
         </button>
       </Show>
       {/* Pinned header sits outside the scroll container — it must stay
           visible no matter how far down the user has scrolled. */}
-      <div class="border-b border-border/60 px-4 py-1.5">
+      <div class={(props.onOpenThread && !props.embedded) || pins()?.length ? "border-b border-border/60 px-4 py-2" : "hidden"}>
           <div class="flex items-center gap-4">
+            <Show when={props.onOpenThread && !props.embedded}>
+              <button
+                type="button"
+                onClick={() => setThreadsOpen(true)}
+                class="flex shrink-0 items-center gap-1.5 text-sm font-semibold text-muted transition-colors hover:text-fg"
+              >
+                <ThreadIcon class="h-3.5 w-3.5" />
+                Threads
+              </button>
+            </Show>
+            <Show when={(pins()?.length ?? 0) > 0}>
             <button
               type="button"
               onClick={() => setPinsOpen((v) => !v)}
               aria-label="Show pinned messages"
-              class={`flex items-center gap-2 text-[12px] transition-colors hover:text-fg ${
-                (pins()?.length ?? 0) > 0 ? "text-muted" : "text-faint"
-              }`}
+              aria-expanded={pinsOpen()}
+              class="flex shrink-0 items-center gap-1.5 text-sm font-semibold text-muted transition-colors hover:text-fg"
             >
               <PinIcon class="h-3.5 w-3.5" />
-              <span class="font-medium">
-                {(pins()?.length ?? 0) > 0 ? `${pins()!.length} pinned` : "Pinned"}
-              </span>
+              {pins()!.length} pinned
             </button>
+            </Show>
             <Show when={!pinsOpen() && pins()?.[0]}>
               {/* The newest pin is always visible — the toggle hides the list,
                   not the fact that something important is pinned. */}
@@ -4309,7 +4317,7 @@ function ConversationThread(props: {
                 <button
                   type="button"
                   onClick={() => void jumpTo(pin().id)}
-                  class="flex min-w-0 items-baseline gap-1.5 text-[12px] transition-colors hover:text-fg"
+                  class="flex min-w-0 items-baseline gap-1.5 text-sm transition-colors hover:text-fg"
                   title="Jump to latest pinned message"
                 >
                   <span
@@ -4324,26 +4332,9 @@ function ConversationThread(props: {
                 </button>
               )}
             </Show>
-            <Show when={props.onOpenThread}>
-              <button
-                type="button"
-                onClick={() => setThreadsOpen(true)}
-                class="flex items-center gap-2 text-[12px] text-muted transition-colors hover:text-fg"
-              >
-                <ThreadIcon class="h-3.5 w-3.5" />
-                <span class="font-medium">Threads</span>
-              </button>
-            </Show>
           </div>
           <Show when={pinsOpen()}>
-            <Show
-              when={(pins()?.length ?? 0) > 0}
-              fallback={
-                <p class="mt-1 pb-1 text-[12px] text-faint">
-                  No pinned messages — hover a message and pin it.
-                </p>
-              }
-            >
+            <Show when={(pins()?.length ?? 0) > 0}>
               <div class="mt-1 flex max-h-56 flex-col gap-0.5 overflow-y-auto pb-1">
                 <Show when={pins()!.length > 3}>
                   <input
@@ -4351,12 +4342,12 @@ function ConversationThread(props: {
                     value={pinFilter()}
                     onInput={(e) => setPinFilter(e.currentTarget.value)}
                     placeholder="Filter pinned messages"
-                    class="mb-1 h-7 w-full rounded-md border border-border bg-surface px-2 text-[12px] text-fg placeholder:text-faint focus:border-accent focus:outline-none"
+                    class="mb-1 h-7 w-full rounded-md border border-border bg-surface px-2 text-sm text-fg placeholder:text-faint focus:border-fg focus:outline-none"
                   />
                 </Show>
                 <For each={filteredPins()}>
                   {(p) => (
-                    <div class="group/pin flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] hover:bg-hover">
+                    <div class="group/pin flex items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-hover">
                       <button
                         type="button"
                         onClick={() => void jumpTo(p.id)}
@@ -4390,7 +4381,7 @@ function ConversationThread(props: {
                   )}
                 </For>
                 <Show when={filteredPins().length === 0}>
-                  <p class="px-2 py-1 text-[12px] text-faint">
+                  <p class="px-2 py-1 text-sm text-faint">
                     No pinned messages match "{pinFilter()}"
                   </p>
                 </Show>
@@ -4441,9 +4432,9 @@ function ConversationThread(props: {
                   onClick={() =>
                     setTagFilter((cur) => (cur === t ? "" : t))
                   }
-                  class={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] lowercase transition-colors ${
+                  class={`rounded-full border px-2 py-0.5 tabular-nums text-xs lowercase transition-colors ${
                     tagFilter() === t
-                      ? "border-accent bg-accent-soft text-accent-ink"
+                      ? "border-fg bg-surface-2 text-fg"
                       : "border-border text-muted hover:bg-hover hover:text-fg"
                   }`}
                 >
@@ -4455,7 +4446,7 @@ function ConversationThread(props: {
               <button
                 type="button"
                 onClick={() => setTagFilter("")}
-                class="text-[11px] text-muted underline-offset-2 hover:text-fg hover:underline"
+                class="text-xs text-muted underline-offset-2 hover:text-fg hover:underline"
               >
                 Clear filter
               </button>
@@ -4472,7 +4463,7 @@ function ConversationThread(props: {
             <button
               type="button"
               onClick={() => void loadEarlier()}
-              class="rounded-md px-2.5 py-1 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+              class="rounded-md px-2.5 py-1 text-base text-muted transition-colors hover:bg-hover hover:text-fg"
             >
               Load earlier
             </button>
@@ -4485,7 +4476,7 @@ function ConversationThread(props: {
           </div>
         </Show>
         <Show when={firstPage.state === "errored"}>
-          <p class="py-8 text-center text-[13px] text-muted">
+          <p class="py-8 text-center text-base text-muted">
             Could not load messages
           </p>
         </Show>
@@ -4495,7 +4486,7 @@ function ConversationThread(props: {
             each={messages()}
             fallback={
               <Show when={firstPage.state === "ready"}>
-                <p class="py-8 text-center text-[13px] text-muted">
+                <p class="py-8 text-center text-base text-muted">
                   No messages yet
                 </p>
               </Show>
@@ -4527,7 +4518,7 @@ function ConversationThread(props: {
                   <Show when={newDay()}>
                     <div class="mx-3 my-3 flex items-center gap-3">
                       <span class="h-px flex-1 bg-border" />
-                      <span class="text-[11px] font-semibold tracking-wide text-muted">
+                      <span class="text-xs font-semibold text-muted">
                         {dayLabel(m.created_at)}
                       </span>
                       <span class="h-px flex-1 bg-border" />
@@ -4538,11 +4529,11 @@ function ConversationThread(props: {
                       id="unread-divider"
                       class="mx-3 mb-1 mt-3 flex items-center gap-3"
                     >
-                      <span class="h-px flex-1 bg-accent/60" />
-                      <span class="text-[10.5px] font-semibold uppercase tracking-wider text-accent">
+                      <span class="h-px flex-1 bg-surface-2" />
+                      <span class="text-xs font-semibold text-fg">
                         New
                       </span>
-                      <span class="h-px flex-1 bg-accent/60" />
+                      <span class="h-px flex-1 bg-surface-2" />
                     </div>
                   </Show>
                   <MessageRow
@@ -4556,7 +4547,6 @@ function ConversationThread(props: {
                     onDeleted={removeMessage}
                     onJumpTo={jumpTo}
                     onOpenThread={props.onOpenThread}
-                    onOpenThreads={() => setThreadsOpen(true)}
                     onTagClick={(t) => setTagFilter(t)}
                     agents={mentionables()?.agents ?? []}
                     onAskAgent={askAgent}
@@ -4615,28 +4605,25 @@ function ConversationThread(props: {
                     e.preventDefault();
                     pickMention(item);
                   }}
-                  class={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[12.5px] transition-colors ${
+                  class={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors ${
                     i() === mentionIdx()
                       ? "bg-hover text-fg"
                       : "text-muted"
                   }`}
                 >
-                  <span class="w-4 shrink-0 text-center text-[11px] text-faint">
-                    {item.icon === "user"
-                      ? "@"
-                      : item.icon === "agent"
-                        ? "◆"
-                        : item.icon === "pr"
-                          ? "⑃"
-                          : item.icon === "issue"
-                            ? "#"
-                            : item.icon === "cmd"
-                              ? "/"
-                              : "◻"}
+                  <span class="flex w-5 shrink-0 justify-center text-faint">
+                    <Switch fallback={<FileIcon class="h-4 w-4" />}>
+                      <Match when={item.icon === "user" || item.icon === "agent"}>
+                        <Face name={item.label.replace(/^@/, "")} agent={item.icon === "agent"} size={20} />
+                      </Match>
+                      <Match when={item.icon === "pr"}><GitPullRequestIcon class="h-4 w-4" /></Match>
+                      <Match when={item.icon === "issue"}><IssueIcon class="h-4 w-4" /></Match>
+                      <Match when={item.icon === "cmd"}><span class="text-sm">/</span></Match>
+                    </Switch>
                   </span>
                   <span class="truncate font-medium">{item.label}</span>
                   <Show when={item.sub}>
-                    <span class="truncate text-[11px] text-faint">
+                    <span class="truncate text-xs text-faint">
                       {item.sub}
                     </span>
                   </Show>
@@ -4646,20 +4633,22 @@ function ConversationThread(props: {
           </div>
         </Show>
         <Show when={typingLabel()}>
-          <p class="px-3 pb-1 text-[11.5px] italic text-muted">
+          <p class="px-3 pb-1 text-sm italic text-muted">
             {typingLabel()}
           </p>
         </Show>
         <div
           class={`rounded-2xl border bg-surface transition-colors ${
             dragging()
-              ? "border-accent ring-1 ring-accent/40"
-              : "border-border focus-within:border-accent/50"
+              ? "border-fg ring-1 ring-border-hi"
+              : handedTo()
+                ? "border-fg shadow-sm"
+                : "border-border shadow-sm focus-within:border-border-hi"
           }`}
         >
           <Show when={replyTo()}>
             {(target) => (
-              <div class="mx-2 mt-2 flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-1.5 text-[12.5px]">
+              <div class="mx-2 mt-2 flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-1.5 text-sm">
                 <ReplyIcon class="h-3.5 w-3.5 shrink-0 text-faint" />
                 <span class="text-muted">Replying to</span>
                 <span
@@ -4714,7 +4703,7 @@ function ConversationThread(props: {
                     type="button"
                     onClick={() => toggleDraftTag(t)}
                     title="Remove tag"
-                    class="flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-[10.5px] lowercase text-accent-ink hover:bg-accent-soft/60"
+                    class="flex items-center gap-1 rounded-full border border-border-hi bg-surface-2 px-2 py-0.5 tabular-nums text-xs lowercase text-fg hover:bg-surface-2"
                   >
                     {t}
                     <XIcon class="h-2.5 w-2.5" />
@@ -4727,7 +4716,7 @@ function ConversationThread(props: {
                     <button
                       type="button"
                       onClick={() => toggleDraftTag(t)}
-                      class="rounded-full border border-border px-2 py-0.5 font-mono text-[10.5px] lowercase text-muted transition-colors hover:bg-hover hover:text-fg"
+                      class="rounded-full border border-border px-2 py-0.5 tabular-nums text-xs lowercase text-muted transition-colors hover:bg-hover hover:text-fg"
                     >
                       {t}
                     </button>
@@ -4745,78 +4734,75 @@ function ConversationThread(props: {
                   }}
                   placeholder="custom tag"
                   aria-label="Custom tag"
-                  class="w-24 rounded-full border border-border bg-transparent px-2 py-0.5 font-mono text-[10.5px] lowercase outline-none placeholder:text-faint focus:border-accent/50"
+                  class="w-24 rounded-full border border-border bg-transparent px-2 py-0.5 tabular-nums text-xs lowercase outline-none placeholder:text-faint focus:border-border-hi"
                 />
               </Show>
             </div>
           </Show>
-          <div class="flex items-center gap-1 p-1.5">
-            <div
-              class="relative shrink-0"
-              ref={(el) => (attachWrapEl = el)}
-            >
+          <div class="flex flex-wrap items-end gap-1 p-1.5 sm:items-center">
+            <div class="relative shrink-0" ref={(el) => (attachWrapEl = el)}>
               <button
                 type="button"
                 onClick={() => setAttachOpen((v) => !v)}
-                aria-label="Attach"
-                title="Attach files or a folder"
+                aria-label="Add to message"
+                title="Attach, tag or send later"
                 aria-expanded={attachOpen()}
-                class="flex h-10 w-10 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-fg"
+                class="flex h-10 w-10 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg sm:h-9 sm:w-9"
               >
-                <Show
-                  when={hasUploading()}
-                  fallback={<PaperclipIcon class="h-4.5 w-4.5" />}
-                >
-                  <Spinner class="h-4 w-4 text-accent-ink" />
+                <Show when={hasUploading()} fallback={<PlusIcon class="h-4.5 w-4.5" />}>
+                  <Spinner class="h-4 w-4 text-fg" />
                 </Show>
               </button>
               <Show when={attachOpen()}>
-                <div class="absolute bottom-full left-0 z-40 mb-1.5 w-44 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAttachOpen(false);
-                      fileEl?.click();
-                    }}
-                    class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-fg transition-colors hover:bg-hover"
+                <div class="absolute bottom-full left-0 z-40 mb-1.5 w-52 overflow-hidden rounded-lg border border-border bg-surface p-1 shadow-xl">
+                  <For
+                    each={[
+                      { label: "Attach files", icon: PaperclipIcon, run: () => fileEl?.click() },
+                      { label: "Attach a folder", icon: FolderIcon, run: () => dirEl?.click() },
+                      { label: "Tag this message", icon: TagIcon, run: () => setTagPickerOpen((o) => !o) },
+                      { label: "Send later", icon: ClockIcon, run: () => setSchedOpen(true) },
+                    ]}
                   >
-                    <PaperclipIcon class="h-4 w-4 text-faint" />
-                    Files
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAttachOpen(false);
-                      dirEl?.click();
-                    }}
-                    class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-fg transition-colors hover:bg-hover"
-                  >
-                    <FolderIcon class="h-4 w-4 text-faint" />
-                    Folder
-                  </button>
+                    {(a) => (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachOpen(false);
+                          a.run();
+                        }}
+                        class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-base text-fg transition-colors hover:bg-hover"
+                      >
+                        <a.icon class="h-4 w-4 text-faint" />
+                        {a.label}
+                      </button>
+                    )}
+                  </For>
+                  <Show when={mentionables()?.agents.length}>
+                    <div class="mt-1 border-t border-border pt-1 sm:hidden">
+                      <HandToList agents={mentionables()!.agents} value={handedTo()?.id} onPick={(a) => { setAttachOpen(false); handTo(a); }} />
+                    </div>
+                  </Show>
                 </div>
               </Show>
+              <Show when={schedOpen()}>
+                <ScheduleSendMenu
+                  conversationId={props.conversationId}
+                  canSchedule={canSchedule()}
+                  onSchedule={(d) => void doSchedule(d)}
+                  onClose={() => setSchedOpen(false)}
+                />
+              </Show>
             </div>
-            <button
-              type="button"
-              onClick={() => setTagPickerOpen((o) => !o)}
-              aria-label="Tag message"
-              title="Tag this message (frontend, backend, visual, mcp, …)"
-              class={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors hover:bg-hover ${
-                draftTags().length > 0 || tagPickerOpen()
-                  ? "text-accent-ink"
-                  : "text-muted hover:text-fg"
-              }`}
-            >
-              <TagIcon class="h-4.5 w-4.5" />
-            </button>
+            <Show when={mentionables()?.agents.length}>
+              <HandTo agents={mentionables()!.agents} value={handedTo()} onPick={handTo} />
+            </Show>
             <textarea
               ref={(el) => {
                 inputEl = el;
               }}
               rows={1}
               value={draft()}
-              placeholder="Message"
+              placeholder={handedTo() ? `Tell ${handedTo()!.name} what you need` : `Message ${place()}`}
               aria-label="Message"
               disabled={sending()}
               onInput={(e) => {
@@ -4867,40 +4853,23 @@ function ConversationThread(props: {
                 e.preventDefault();
                 addFiles(files);
               }}
-              class="max-h-40 flex-1 resize-none bg-transparent px-1.5 py-2.5 text-[14.5px] leading-6 outline-none placeholder:text-faint disabled:opacity-50"
+              class="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-md leading-6 sm:order-first sm:flex-none sm:basis-full sm:px-2.5 sm:pb-1 sm:pt-2.5 outline-none placeholder:text-faint disabled:opacity-50"
             />
-            <div class="relative">
-              <button
-                type="button"
-                title="Schedule send"
-                aria-label="Schedule send"
-                onClick={() => setSchedOpen((v) => !v)}
-                class="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface text-faint transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
-              >
-                <ClockIcon class="h-4 w-4" />
-              </button>
-              <Show when={schedOpen()}>
-                <ScheduleSendMenu
-                  conversationId={props.conversationId}
-                  canSchedule={canSchedule()}
-                  onSchedule={(d) => void doSchedule(d)}
-                  onClose={() => setSchedOpen(false)}
-                />
-              </Show>
-            </div>
             <button
               type="button"
               onClick={() => void send()}
               disabled={!canSend()}
-              class={`${primaryButtonClass} !h-10 rounded-xl`}
+              class={`${primaryButtonClass} ml-auto !h-10 rounded-md sm:!h-9`}
             >
-              Send
+              {handedTo() ? "Hand off" : "Send"}
             </button>
           </div>
         </div>
-        <p class="mt-1.5 px-1 text-[11px] text-faint sm:hidden">
-          Hold a message for actions · swipe right to reply · swipe left for the thread
-        </p>
+        <Show when={!gesturesSeen()}>
+          <p class="mt-1.5 px-1 text-xs text-faint sm:hidden">
+            Hold a message for actions. Swipe right to reply, left for its thread.
+          </p>
+        </Show>
         <input
           ref={(el) => {
             fileEl = el;
@@ -4944,7 +4913,7 @@ function ConversationThread(props: {
           >
             <div class="flex max-h-full max-w-4xl flex-col gap-2">
               <div class="flex items-center justify-between gap-3">
-                <span class="min-w-0 truncate text-[13px] text-white/90">
+                <span class="min-w-0 truncate text-base text-white/90">
                   {pp.name}
                 </span>
                 <button
@@ -5015,54 +4984,33 @@ function FilePreview(props: {
         : api.readProjectFile(props.projectId, path),
   );
   return (
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") props.onClose();
-      }}
+    <Modal
+      wide
+      open
+      onClose={props.onClose}
+      title={props.path.split("/").at(-1)}
+      note={
+        <span class="font-mono text-base">
+          {props.src === "github" ? `${props.repo}/` : ""}
+          {props.path}
+        </span>
+      }
     >
-      <div class="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-surface shadow-xl">
-        <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
-          <FileIcon class="h-4 w-4 shrink-0 text-faint" />
-          <span class="min-w-0 flex-1 truncate font-mono text-[12px] text-muted">
-            <Show when={props.src === "github"}>
-              <span class="text-accent-ink">{props.repo}</span>
-              <span>:</span>
+      <Show
+        when={file.state === "ready"}
+        fallback={
+          <div class="flex justify-center py-10">
+            <Show when={file.state === "errored"} fallback={<Spinner />}>
+              <p class="text-md text-muted">Could not read this file. It may have moved.</p>
             </Show>
-            {props.path}
-          </span>
-          <button
-            type="button"
-            onClick={props.onClose}
-            aria-label="Close preview"
-            class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <XIcon class="h-4 w-4" />
-          </button>
-        </div>
-        <div class="min-h-0 flex-1 overflow-auto">
-          <Show
-            when={file.state === "ready"}
-            fallback={
-              <div class="flex justify-center py-10">
-                <Show when={file.state === "errored"} fallback={<Spinner />}>
-                  <p class="px-4 py-8 text-[13px] text-muted">
-                    Could not read file
-                  </p>
-                </Show>
-              </div>
-            }
-          >
-            <pre class="px-4 py-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all">
-              {file()?.content}
-            </pre>
-          </Show>
-        </div>
-      </div>
-    </div>
+          </div>
+        }
+      >
+        <pre class="mt-5 overflow-x-auto whitespace-pre-wrap break-words rounded-xl bg-sunken px-4 py-3.5 font-mono text-sm leading-relaxed">
+          {file()?.content}
+        </pre>
+      </Show>
+    </Modal>
   );
 }
 
@@ -5090,6 +5038,17 @@ function ThreadPanel(props: {
   const [expiresAt, setExpiresAt] = createSignal<string | null | undefined>(
     undefined,
   );
+  const [origin, setOrigin] = createSignal<Thread["parent"]>();
+  onMount(() => {
+    void api
+      .listThreads(props.projectId)
+      .then((r) => {
+        const t = r.threads.find((x) => x.id === props.thread.id);
+        setExpiresAt(t?.expires_at ?? null);
+        setOrigin(t?.parent);
+      })
+      .catch(() => setExpiresAt(null));
+  });
   // reply_count arrives as a snapshot in ThreadSummary; the panel is open
   // while replies land, so it tracks thread.updated frames itself.
   const [replyCount, setReplyCount] = createSignal(props.thread.reply_count);
@@ -5108,15 +5067,6 @@ function ThreadPanel(props: {
 
   createEffect(() => {
     if (!expiryOpen()) return;
-    // read current expiry once per open — the index endpoint already lists it
-    void api
-      .listThreads(props.projectId)
-      .then((r) =>
-        setExpiresAt(
-          r.threads.find((t) => t.id === props.thread.id)?.expires_at ?? null,
-        ),
-      )
-      .catch(() => setExpiresAt(null));
     const onDown = (e: PointerEvent) => {
       if (expiryWrapEl && !expiryWrapEl.contains(e.target as Node)) {
         setExpiryOpen(false);
@@ -5202,8 +5152,8 @@ function ThreadPanel(props: {
     <div
       class={
         overlay()
-          ? "absolute inset-0 z-20 flex flex-col bg-surface"
-          : "thread-rail relative z-auto shrink-0 border-l border-border bg-surface"
+          ? "absolute inset-0 z-20 flex flex-col bg-bg"
+          : "thread-rail relative z-auto shrink-0 border-l border-border bg-bg"
       }
       style={{ "--thread-w": `${width()}px` }}
       onTouchStart={onSwipeStart}
@@ -5219,43 +5169,36 @@ function ThreadPanel(props: {
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
       >
-        <div class="mx-auto h-full w-px bg-border transition-colors hover:bg-accent" />
+        <div class="mx-auto h-full w-px bg-border transition-colors hover:bg-fg" />
       </div>
-      <div class="flex items-center gap-2 border-b border-border px-3 py-2.5">
-        <ThreadIcon class="h-4 w-4 shrink-0 text-faint" />
+      <div class="flex items-center gap-1 border-b border-border py-2.5 pl-4 pr-2.5 sm:pr-7">
         <div class="min-w-0 flex-1">
-          <p class="truncate text-[13px] font-semibold">
-            {props.thread.title || "Thread"}
+          <p class="truncate font-display text-lg font-semibold leading-snug tracking-[-0.01em]">
+            {messagePreview(props.thread.title ?? "") || "Thread"}
           </p>
-          <p class="text-[10.5px] text-faint">
+          <p class="truncate text-sm text-muted">
             {replyCount()} {replyCount() === 1 ? "reply" : "replies"}
+            {expiresAt() ? `, closes ${timeUntil(expiresAt()!)}` : ""}
           </p>
         </div>
         <div class="relative" ref={(el) => (expiryWrapEl = el)}>
           <button
             type="button"
             onClick={() => setExpiryOpen((v) => !v)}
-            aria-label="Thread expiry"
+            aria-label="Thread options"
             aria-expanded={expiryOpen()}
-            title="Set when this thread expires"
-            class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
+            title="Thread options"
+            class="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
           >
-            <ClockIcon class="h-4 w-4" />
+            <DotsIcon class="h-4 w-4" />
           </button>
           <Show when={expiryOpen()}>
             <div class="absolute right-0 top-full z-50 mt-1 w-48 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl">
-              <p class="px-2.5 pb-1 pt-1.5 text-[10.5px] uppercase tracking-wider text-faint">
-                Expires
-                {expiresAt() === undefined
-                  ? ""
-                  : expiresAt()
-                    ? ` ${timeUntil(expiresAt()!)}`
-                    : " — never"}
-              </p>
+              <p class="px-2.5 pb-1 pt-1.5 text-sm font-semibold text-muted">Close this thread</p>
               <For
                 each={[
                   { label: "In 24 hours", hours: 24 },
-                  { label: "In 5 days (default)", hours: 120 },
+                  { label: "In 5 days", hours: 120 },
                   { label: "Never", hours: null },
                 ]}
               >
@@ -5263,48 +5206,49 @@ function ThreadPanel(props: {
                   <button
                     type="button"
                     onClick={() => void setExpiry(opt.hours)}
-                    class="flex w-full items-center rounded-lg px-2.5 py-2 text-[13px] text-fg transition-colors hover:bg-hover"
+                    class="flex w-full items-center rounded-lg px-2.5 py-2 text-base text-fg transition-colors hover:bg-hover"
                   >
                     {opt.label}
                   </button>
                 )}
               </For>
+              <div class="mt-1 border-t border-border pt-1">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await copyText(props.thread.id)) {
+                      setIdCopied(true);
+                      setTimeout(() => setIdCopied(false), 1500);
+                    }
+                  }}
+                  class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-base text-fg transition-colors hover:bg-hover"
+                >
+                  <Show when={idCopied()} fallback={<LinkIcon class="h-4 w-4 text-faint" />}>
+                    <CheckIcon class="h-4 w-4 text-good" />
+                  </Show>
+                  {idCopied() ? "Copied" : "Copy thread ID"}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setExpiryOpen(false);
+                    if (await expireThreadNow(props.thread)) props.onClose();
+                  }}
+                  class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-base text-bad transition-colors hover:bg-hover"
+                >
+                  <TrashIcon class="h-4 w-4" />
+                  Delete thread
+                </button>
+              </div>
             </div>
           </Show>
         </div>
         <button
           type="button"
-          onClick={async () => {
-            if (await copyText(props.thread.id)) {
-              setIdCopied(true);
-              setTimeout(() => setIdCopied(false), 1500);
-            }
-          }}
-          aria-label="Copy thread ID"
-          title={idCopied() ? "Thread ID copied" : "Copy thread ID"}
-          class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-        >
-          <Show when={idCopied()} fallback={<LinkIcon class="h-4 w-4" />}>
-            <CheckIcon class="h-4 w-4" />
-          </Show>
-        </button>
-        <button
-          type="button"
-          aria-label="Delete thread"
-          title="Delete thread"
-          onClick={async () => {
-            if (await expireThreadNow(props.thread)) props.onClose();
-          }}
-          class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-red-500"
-        >
-          <TrashIcon class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
           onClick={() => setFull((v) => !v)}
           aria-label={full() ? "Restore thread panel" : "Enlarge thread"}
           title={full() ? "Restore" : "Enlarge to fullscreen"}
-          class="hidden rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg sm:block"
+          class="hidden h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg sm:flex"
         >
           <Show when={full()} fallback={<MaximizeIcon class="h-4 w-4" />}>
             <MinimizeIcon class="h-4 w-4" />
@@ -5314,11 +5258,17 @@ function ThreadPanel(props: {
           type="button"
           onClick={props.onClose}
           aria-label="Close thread"
-          class="rounded p-1 text-muted transition-colors hover:bg-hover hover:text-fg"
+          class="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
         >
           <XIcon class="h-4 w-4" />
         </button>
       </div>
+      <Show when={origin()?.preview}>
+        <div class="border-b border-border px-4 py-3 text-base">
+          <p class="text-sm text-muted">Started from {origin()!.author ? `${origin()!.author}'s message` : "a message"}</p>
+          <p class="mt-0.5 line-clamp-3">{messagePreview(origin()!.preview ?? "")}</p>
+        </div>
+      </Show>
       <div class="flex min-h-0 flex-1 flex-col">
         <ConversationThread
           conversationId={props.thread.id}
@@ -5338,6 +5288,8 @@ function ThreadPanel(props: {
 export function Conversation(props: {
   projectId: string;
   conversation?: ApiConversation;
+  label?: string;
+  embedded?: boolean;
 }) {
   const [resolved] = createResource(
     () => props.conversation?.id ?? props.projectId,
@@ -5375,7 +5327,7 @@ export function Conversation(props: {
       fallback={
         <div class="flex min-h-0 flex-1 items-center justify-center">
           <Show when={resolved.state === "errored"} fallback={<Spinner />}>
-            <p class="text-[13px] text-muted">Could not load conversation</p>
+            <p class="text-base text-muted">Could not load conversation</p>
           </Show>
         </div>
       }
@@ -5385,6 +5337,8 @@ export function Conversation(props: {
           <ConversationThread
             conversationId={c.id}
             projectId={props.projectId}
+            label={props.label}
+            embedded={props.embedded}
             onOpenThread={setActiveThread}
           />
           <Show when={activeThread()} keyed>

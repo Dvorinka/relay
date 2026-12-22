@@ -1,9 +1,9 @@
 // Server-reachability strips under the top bar.
-// Connected + server down: amber strip — cached data stays on screen, a
+// Connected + server down: amber dot - cached data stays on screen, a
 // probe loop reconnects on its own, and "Work locally" is offered where
 // local mode exists.
-// Local mode + remembered server back: emerald strip offering one-click
-// sync-and-reconnect; while it's still down a dim strip says we're waiting.
+// Local mode + remembered server back: green dot offering one-click
+// sync-and-reconnect; while it's still down a strip says we're waiting.
 import { useNavigate } from "@solidjs/router";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { connections } from "../lib/connections";
@@ -20,6 +20,12 @@ import { syncWithToken } from "../lib/sync";
 import { useSession } from "../stores/session";
 import { refreshUnread } from "../stores/unread";
 import { Spinner, ConfirmDialog } from "./ui";
+
+// Banners sit on the frame above the page, so they wear its ink.
+export const bannerClass =
+  "flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pb-1.5 pt-2.5 text-base text-fg sm:px-5";
+export const bannerButton =
+  "flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-surface-2 px-2.5 text-base font-medium text-fg transition-opacity hover:opacity-80 disabled:opacity-50";
 
 export function ServerBanner() {
   const session = useSession();
@@ -106,30 +112,28 @@ export function ServerBanner() {
   return (
     <>
       <Show when={down()}>
-        <div class="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[12.5px] text-amber-600 dark:text-amber-400">
-          <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
-          <span class="min-w-0 flex-1 truncate">
-            Can't reach {host(activeOrigin())} — showing last saved data.
-            Reconnecting automatically.
+        <div role="status" class={bannerClass}>
+          <span class="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-warn" />
+          <span class="min-w-0 flex-1">
+            Cannot reach {host(activeOrigin())}. You are looking at the last saved copy, and Relay keeps trying.
             <Show when={outboxPending() > 0}>
               {" "}
-              {outboxPending()} change{outboxPending() === 1 ? "" : "s"}{" "}
-              queued.
+              {outboxPending() === 1 ? "1 change waits" : `${outboxPending()} changes wait`} to be sent.
             </Show>
           </span>
           <button
             type="button"
             onClick={() => void retryNow()}
             disabled={retrying()}
-            class="shrink-0 rounded border border-amber-500/40 px-2 py-0.5 text-[11.5px] transition-colors hover:bg-amber-500/20"
+            class={bannerButton}
           >
-            {retrying() ? "Checking…" : "Retry now"}
+            {retrying() ? "Checking" : "Try now"}
           </button>
           <Show when={altPaths()}>
             <button
               type="button"
               onClick={() => setLocalOpen(true)}
-              class="shrink-0 rounded border border-amber-500/40 px-2 py-0.5 text-[11.5px] transition-colors hover:bg-amber-500/20"
+              class={bannerButton}
             >
               Work locally
             </button>
@@ -140,8 +144,8 @@ export function ServerBanner() {
         open={localOpen()}
         onOpenChange={setLocalOpen}
         title="Work locally on this device?"
-        body={`This switches to the on-device workspace — everything the app last synced from ${host(activeOrigin())} comes with you: projects, conversations, messages, issues. Work there stays local until you sign back in and sync. Or keep working right here — changes queue and send automatically when the server is back.`}
-        confirmLabel={localBusy() ? "Importing…" : "Work locally"}
+        body={`Everything last synced from ${host(activeOrigin())} comes with you. What you do then stays on this device until you sign in again and sync. You can also stay here: changes wait and go out when the server is back.`}
+        confirmLabel={localBusy() ? "Copying" : "Work locally"}
         pending={localBusy()}
         danger={false}
         onConfirm={() => {
@@ -155,37 +159,36 @@ export function ServerBanner() {
         }}
       />
       <Show when={net.isLocal() && rememberedState() === "up"}>
-        <div class="flex items-center gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[12.5px] text-emerald-600 dark:text-emerald-400">
-          <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-          <span class="min-w-0 flex-1 truncate">
+        <div role="status" class={bannerClass}>
+          <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-good" />
+          <span class="min-w-0 flex-1">
             {host(remembered())} is back online.
             <Show when={syncErr()}>
-              <span class="text-red-500"> {syncErr()}</span>
+              <span class="text-bad"> {syncErr()}</span>
             </Show>
           </span>
           <button
             type="button"
             onClick={() => void reconnect()}
             disabled={syncing()}
-            class="flex shrink-0 items-center gap-1.5 rounded border border-emerald-500/40 px-2 py-0.5 text-[11.5px] transition-colors hover:bg-emerald-500/20"
+            class={bannerButton}
           >
             <Show when={syncing()}>
               <Spinner class="h-3 w-3" />
             </Show>
             {syncing()
-              ? "Syncing…"
+              ? "Syncing"
               : savedConn()
-                ? "Sync local changes & reconnect"
+                ? "Send my changes and reconnect"
                 : "Reconnect"}
           </button>
         </div>
       </Show>
       <Show when={net.isLocal() && rememberedState() === "down"}>
-        <div class="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-[12.5px] text-muted">
-          <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
-          <span class="min-w-0 flex-1 truncate">
-            Waiting for {host(remembered())} to come back — everything stays
-            on this device.
+        <div role="status" class={bannerClass}>
+          <span class="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-warn" />
+          <span class="min-w-0 flex-1">
+            Waiting for {host(remembered())} to come back. Your work is safe on this device.
           </span>
         </div>
       </Show>

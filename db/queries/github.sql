@@ -119,3 +119,27 @@ order by r.owner, r.name;
 -- name: ListAllRepos :many
 -- every linked repo on the instance — the mirror-reconcile sweep walks them all
 select * from repositories order by owner, name;
+
+-- name: GetGitProviderSetting :one
+select * from git_provider_settings where provider = sqlc.arg(provider);
+
+-- name: ListGitProviderSettings :many
+select * from git_provider_settings order by provider;
+
+-- name: UpsertGitProviderSetting :one
+-- narg(token_enc) null keeps the stored token when updating URL/enabled only.
+insert into git_provider_settings (provider, base_url, token_enc, enabled)
+values (sqlc.arg(provider), sqlc.arg(base_url), sqlc.narg(token_enc), sqlc.arg(enabled))
+on conflict (provider) do update set
+    base_url = excluded.base_url,
+    token_enc = coalesce(excluded.token_enc, git_provider_settings.token_enc),
+    enabled = excluded.enabled,
+    updated_at = now()
+returning *;
+
+-- name: ClearGitProviderToken :exec
+update git_provider_settings set token_enc = null, updated_at = now()
+where provider = sqlc.arg(provider);
+
+-- name: DeleteGitProviderSetting :exec
+delete from git_provider_settings where provider = sqlc.arg(provider);

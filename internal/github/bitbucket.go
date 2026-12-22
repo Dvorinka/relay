@@ -48,6 +48,9 @@ func (c *BitbucketClient) do(ctx context.Context, method, path string, body io.R
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	res, err := c.hc.Do(req)
 	if err != nil {
@@ -112,25 +115,45 @@ type bbIssue struct {
 }
 
 type bbPullRequest struct {
-	ID          int       `json:"id"`
-	Title       string    `json:"title"`
-	State       string    `json:"state"`
-	Draft       bool      `json:"draft"`
-	Description string    `json:"description"`
-	Author struct {
+	ID           int    `json:"id"`
+	Title        string `json:"title"`
+	State        string `json:"state"`
+	Draft        bool   `json:"draft"`
+	Description  string `json:"description"`
+	CommentCount int    `json:"comment_count"`
+	Author       struct {
 		DisplayName string `json:"display_name"`
-		Links struct {
+		Links       struct {
 			Avatar struct {
 				Href string `json:"href"`
 			} `json:"avatar"`
 		} `json:"links"`
 	} `json:"author"`
 	Source struct {
-		Branch struct { Name string `json:"name"` } `json:"branch"`
+		Branch struct {
+			Name string `json:"name"`
+		} `json:"branch"`
+		Commit struct {
+			Hash string `json:"hash"`
+		} `json:"commit"`
 	} `json:"source"`
 	Destination struct {
-		Branch struct { Name string `json:"name"` } `json:"branch"`
+		Branch struct {
+			Name string `json:"name"`
+		} `json:"branch"`
 	} `json:"destination"`
+	Participants []struct {
+		Approved bool   `json:"approved"`
+		State    string `json:"state"`
+		User     struct {
+			DisplayName string `json:"display_name"`
+			Links       struct {
+				Avatar struct {
+					Href string `json:"href"`
+				} `json:"avatar"`
+			} `json:"links"`
+		} `json:"user"`
+	} `json:"participants"`
 	Links struct {
 		HTML struct {
 			Href string `json:"href"`
@@ -159,10 +182,18 @@ type bbBranch struct {
 }
 
 type bbPipeline struct {
-	UUID     string    `json:"uuid"`
-	State    string    `json:"state"`
+	UUID        string `json:"uuid"`
+	BuildNumber int    `json:"build_number"`
+	State       struct {
+		Name   string `json:"name"`
+		Result struct {
+			Name string `json:"name"`
+		} `json:"result"`
+	} `json:"state"`
 	Target struct {
-		Commit struct { Hash string `json:"hash"` } `json:"commit"`
+		Commit struct {
+			Hash string `json:"hash"`
+		} `json:"commit"`
 		RefName string `json:"ref_name"`
 	} `json:"target"`
 	Links struct {
@@ -268,11 +299,20 @@ func (c *BitbucketClient) bbIssues(ctx context.Context, owner, repo, state strin
 	return out, nil
 }
 
+func bbIssueState(s string) string {
+	switch strings.ToLower(s) {
+	case "new", "open", "submitted", "on hold":
+		return "open"
+	default:
+		return "closed"
+	}
+}
+
 func (c *BitbucketClient) bbIssueToGH(i bbIssue) GHIssue {
 	return GHIssue{
 		Number:    i.ID,
 		Title:     i.Title,
-		State:     i.State,
+		State:     bbIssueState(i.State),
 		HTMLURL:   i.Links.HTML.Href,
 		Body:      i.Content.Raw,
 		CreatedAt: i.CreatedOn,
@@ -349,7 +389,7 @@ func (c *BitbucketClient) UpdateIssue(ctx context.Context, installID int64, owne
 
 func (c *BitbucketClient) CreateIssueComment(ctx context.Context, installID int64, owner, repo string, number int, body string) error {
 	path := fmt.Sprintf("%s/issues/%d/comments", c.bbPath(owner, repo, ""), number)
-	payload, _ := json.Marshal(map[string]string{"content": body})
+	payload, _ := json.Marshal(map[string]any{"content": map[string]string{"raw": body}})
 	return c.do(ctx, "POST", path, bytes.NewReader(payload), nil)
 }
 
@@ -410,11 +450,19 @@ func (c *BitbucketClient) ListPRsRecently(ctx context.Context, installID int64, 
 	return c.bbPRsToPR(page.Values), nil
 }
 
-func (c *BitbucketClient) bbPRs(ctx context.Context, owner, repo, state string, pages int) ([]PR, error) {
-	path := fmt.Sprintf("%s/pullrequests?pagelen=100", c.bbPath(owner, repo, ""))
-	if state != "" {
-		path += "&state=" + url.QueryEscape(state)
+func bbPRQueryStates(state string) string {
+	switch strings.ToLower(state) {
+	case "open":
+		return "state=OPEN"
+	case "closed":
+		return "state=MERGED&state=DECLINED"
+	default:
+		return "state=OPEN&state=MERGED&state=DECLINED"
 	}
+}
+
+func (c *BitbucketClient) bbPRs(ctx context.Context, owner, repo, state string, pages int) ([]PR, error) {
+	path := fmt.Sprintf("%s/pullrequests?pagelen=100&%s", c.bbPath(owner, repo, ""), bbPRQueryStates(state))
 	var out []PR
 	next := path
 	for p := 0; p < pages && next != ""; p++ {
@@ -437,10 +485,18 @@ func (c *BitbucketClient) bbPRs(ctx context.Context, owner, repo, state string, 
 }
 
 func (c *BitbucketClient) bbPRToPR(m bbPullRequest) PR {
+	merged := strings.EqualFold(m.State, "MERGED")
+	var mergedAt *time.Time
+	if merged && !m.UpdatedOn.IsZero() {
+		t := m.UpdatedOn
+		mergedAt = &t
+	}
 	return PR{
 		Number:    m.ID,
 		Title:     m.Title,
 		State:     bbPRState(m.State),
+		Merged:    merged,
+		MergedAt:  mergedAt,
 		HTMLURL:   m.Links.HTML.Href,
 		Draft:     m.Draft,
 		CreatedAt: m.CreatedOn,
@@ -448,7 +504,7 @@ func (c *BitbucketClient) bbPRToPR(m bbPullRequest) PR {
 		Head: struct {
 			Ref string `json:"ref"`
 			SHA string `json:"sha"`
-		}{Ref: m.Source.Branch.Name, SHA: ""},
+		}{Ref: m.Source.Branch.Name, SHA: m.Source.Commit.Hash},
 		Base: struct {
 			Ref string `json:"ref"`
 		}{Ref: m.Destination.Branch.Name},
@@ -461,15 +517,13 @@ func (c *BitbucketClient) bbPRToPR(m bbPullRequest) PR {
 }
 
 func bbPRState(s string) string {
-	switch s {
+	switch strings.ToUpper(s) {
 	case "OPEN":
 		return "open"
-	case "MERGED":
-		return "merged"
-	case "DECLINED":
+	case "MERGED", "DECLINED", "SUPERSEDED":
 		return "closed"
 	default:
-		return s
+		return strings.ToLower(s)
 	}
 }
 
@@ -542,11 +596,53 @@ func (c *BitbucketClient) MergePR(ctx context.Context, installID int64, owner, r
 }
 
 func (c *BitbucketClient) CreatePRReview(ctx context.Context, installID int64, owner, repo string, number int, event, body string) error {
-	return fmt.Errorf("bitbucket: pull request reviews not implemented")
+	ev := strings.ToUpper(strings.TrimSpace(event))
+	switch ev {
+	case "APPROVE":
+		path := fmt.Sprintf("%s/pullrequests/%d/approve", c.bbPath(owner, repo, ""), number)
+		if err := c.do(ctx, "POST", path, nil, nil); err != nil {
+			return err
+		}
+	case "REQUEST_CHANGES":
+		path := fmt.Sprintf("%s/pullrequests/%d/request-changes", c.bbPath(owner, repo, ""), number)
+		if err := c.do(ctx, "POST", path, nil, nil); err != nil {
+			return err
+		}
+	}
+	if note := strings.TrimSpace(body); note != "" {
+		path := fmt.Sprintf("%s/pullrequests/%d/comments", c.bbPath(owner, repo, ""), number)
+		payload, _ := json.Marshal(map[string]any{"content": map[string]string{"raw": note}})
+		return c.do(ctx, "POST", path, bytes.NewReader(payload), nil)
+	}
+	return nil
 }
 
 func (c *BitbucketClient) ListPRReviews(ctx context.Context, installID int64, owner, repo string, number int) ([]PRReview, error) {
-	return nil, fmt.Errorf("bitbucket: pull request reviews not implemented")
+	path := fmt.Sprintf("%s/pullrequests/%d", c.bbPath(owner, repo, ""), number)
+	var m bbPullRequest
+	if err := c.do(ctx, "GET", path, nil, &m); err != nil {
+		return nil, err
+	}
+	res := make([]PRReview, 0, len(m.Participants))
+	for _, p := range m.Participants {
+		var st string
+		if p.Approved || strings.EqualFold(p.State, "approved") {
+			st = "APPROVED"
+		} else if strings.EqualFold(p.State, "changes_requested") {
+			st = "CHANGES_REQUESTED"
+		} else {
+			continue
+		}
+		res = append(res, PRReview{
+			User: struct {
+				Login     string `json:"login"`
+				AvatarURL string `json:"avatar_url"`
+				Type      string `json:"type"`
+			}{Login: p.User.DisplayName, AvatarURL: p.User.Links.Avatar.Href, Type: "User"},
+			State: st,
+		})
+	}
+	return res, nil
 }
 
 func (c *BitbucketClient) ListPRFiles(ctx context.Context, installID int64, owner, repo string, number int) ([]PRFile, error) {
@@ -623,6 +719,26 @@ func (c *BitbucketClient) bbCommitsToCommit(list []bbCommit) []Commit {
 
 // --- CI / repo surface ---
 
+func bbPipelineState(name, result string) (status, conclusion string) {
+	switch strings.ToUpper(name) {
+	case "COMPLETED":
+		switch strings.ToUpper(result) {
+		case "SUCCESSFUL":
+			return "completed", "success"
+		case "FAILED", "ERROR":
+			return "completed", "failure"
+		case "STOPPED":
+			return "completed", "cancelled"
+		default:
+			return "completed", strings.ToLower(result)
+		}
+	case "IN_PROGRESS", "PENDING":
+		return "in_progress", ""
+	default:
+		return strings.ToLower(name), ""
+	}
+}
+
 func (c *BitbucketClient) ListCheckRuns(ctx context.Context, installID int64, owner, repo, sha string) ([]CheckRun, error) {
 	path := fmt.Sprintf("%s/pipelines?pagelen=100", c.bbPath(owner, repo, ""))
 	if sha != "" {
@@ -636,10 +752,11 @@ func (c *BitbucketClient) ListCheckRuns(ctx context.Context, installID int64, ow
 	}
 	res := make([]CheckRun, 0, len(page.Values))
 	for _, p := range page.Values {
+		st, concl := bbPipelineState(p.State.Name, p.State.Result.Name)
 		res = append(res, CheckRun{
 			Name:       "pipeline",
-			Status:     p.State,
-			Conclusion: p.State,
+			Status:     st,
+			Conclusion: concl,
 			HTMLURL:    p.Links.HTML.Href,
 		})
 	}
@@ -753,27 +870,85 @@ func (c *BitbucketClient) RepoFile(ctx context.Context, installID int64, owner, 
 }
 
 func (c *BitbucketClient) ListWorkflowRuns(ctx context.Context, installID int64, owner, repo string, perPage int) ([]WorkflowRun, error) {
-	return nil, fmt.Errorf("bitbucket: workflow runs not implemented; use ListCheckRuns for pipelines")
+	if perPage <= 0 || perPage > 100 {
+		perPage = 20
+	}
+	path := fmt.Sprintf("%s/pipelines/?sort=-created_on&pagelen=%d", c.bbPath(owner, repo, ""), perPage)
+	var page struct {
+		Values []bbPipeline `json:"values"`
+	}
+	if err := c.do(ctx, "GET", path, nil, &page); err != nil {
+		return nil, err
+	}
+	res := make([]WorkflowRun, 0, len(page.Values))
+	for _, p := range page.Values {
+		st, concl := bbPipelineState(p.State.Name, p.State.Result.Name)
+		res = append(res, WorkflowRun{
+			ID:         int64(p.BuildNumber),
+			Name:       fmt.Sprintf("pipeline #%d", p.BuildNumber),
+			Status:     st,
+			Conclusion: concl,
+			Event:      "pipeline",
+			HeadBranch: p.Target.RefName,
+			HeadSHA:    p.Target.Commit.Hash,
+			RunNumber:  p.BuildNumber,
+			RunAttempt: 1,
+			HTMLURL:    p.Links.HTML.Href,
+			CreatedAt:  p.CreatedOn,
+			UpdatedAt:  p.UpdatedOn,
+		})
+	}
+	return res, nil
 }
 
 func (c *BitbucketClient) RerunWorkflowRun(ctx context.Context, installID int64, owner, repo string, runID int64) error {
-	return fmt.Errorf("bitbucket: workflow rerun not implemented")
+	return fmt.Errorf("bitbucket: pipeline rerun not supported via API")
 }
 
 // --- labels / assignees / repo metadata ---
 
 func (c *BitbucketClient) ListRepoLabels(ctx context.Context, installID int64, owner, repo string) ([]RepoLabel, error) {
-	return nil, fmt.Errorf("bitbucket: repository labels not implemented")
+	// Bitbucket Cloud has no native repository labels.
+	return []RepoLabel{}, nil
 }
 
 func (c *BitbucketClient) CreateRepoLabel(ctx context.Context, installID int64, owner, repo, name, color, description string) (*RepoLabel, error) {
-	return nil, fmt.Errorf("bitbucket: repository labels not implemented")
+	return nil, fmt.Errorf("bitbucket: repository labels not supported")
 }
 
 func (c *BitbucketClient) ListRepoAssignees(ctx context.Context, installID int64, owner, repo string) ([]GHUser, error) {
-	return nil, fmt.Errorf("bitbucket: repository assignees not implemented")
+	path := fmt.Sprintf("%s/default-reviewers?pagelen=100", c.bbPath(owner, repo, ""))
+	var page struct {
+		Values []struct {
+			DisplayName string `json:"display_name"`
+			Links       struct {
+				Avatar struct {
+					Href string `json:"href"`
+				} `json:"avatar"`
+			} `json:"links"`
+		} `json:"values"`
+	}
+	if err := c.do(ctx, "GET", path, nil, &page); err != nil {
+		return []GHUser{}, nil
+	}
+	res := make([]GHUser, 0, len(page.Values))
+	for _, u := range page.Values {
+		res = append(res, GHUser{Login: u.DisplayName, AvatarURL: u.Links.Avatar.Href, Type: "User"})
+	}
+	return res, nil
 }
 
 func (c *BitbucketClient) ListPRCommentCounts(ctx context.Context, installID int64, owner, repo, state string) (map[int]int, error) {
-	return nil, fmt.Errorf("bitbucket: pull request comment counts not implemented")
+	path := fmt.Sprintf("%s/pullrequests?pagelen=100&%s", c.bbPath(owner, repo, ""), bbPRQueryStates(state))
+	var page struct {
+		Values []bbPullRequest `json:"values"`
+	}
+	if err := c.do(ctx, "GET", path, nil, &page); err != nil {
+		return nil, err
+	}
+	counts := make(map[int]int, len(page.Values))
+	for _, m := range page.Values {
+		counts[m.ID] = m.CommentCount
+	}
+	return counts, nil
 }

@@ -1036,10 +1036,13 @@ func TestAgentWakeRoutingTargetsCorrectAgent(t *testing.T) {
 	expectWake(routerFrames, routerID, "default", reply["id"].(string), threadID)
 
 	// await_event applies the same point-to-point filter as the SSE stream.
+	// Open the MCP session before starting the wait goroutine so session
+	// setup latency cannot eat into the post window below.
+	specSID := mcpSession(t, c, specialistToken)
 	type waitOut struct{ env map[string]any }
 	done := make(chan waitOut, 1)
 	go func() {
-		_, env := c.mcp(specialistToken, mcpSession(t, c, specialistToken), "93", "tools/call",
+		_, env := c.mcp(specialistToken, specSID, "93", "tools/call",
 			fmt.Sprintf(`{"name":"await_event","arguments":{"project_id":%q,"event_type":"agent.wake","timeout_s":10}}`, projID))
 		done <- waitOut{env}
 	}()

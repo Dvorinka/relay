@@ -1,5 +1,7 @@
 import { createSignal, onMount, Show } from "solid-js";
 import { net } from "../lib/net";
+import { XIcon } from "./icons";
+import { bannerButton, bannerClass } from "./ServerBanner";
 
 // Slim notice shown when the connected server is a limited hosted tier
 // (RELAY_LIMITED): file attachments aren't stored there at all. Dismiss
@@ -36,26 +38,20 @@ export function LimitedBanner() {
 
   return (
     <Show when={limited() && !dismissed()}>
-      <div class="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-[12.5px] text-muted">
-        <span class="flex-1 truncate">
-          Free hosted Relay — sync, auth, and GitHub only; file attachments
-          aren't stored.{" "}
+      <div class={bannerClass}>
+        <span class="min-w-0 flex-1 text-muted">
+          This free server does not store file attachments.{" "}
           <a
             href="https://github.com/Dvorinka/relay#quick-start"
             target="_blank"
             rel="noreferrer"
-            class="text-accent underline-offset-2 hover:underline"
+            class="text-fg underline underline-offset-4"
           >
-            Self-host for the full thing →
+            Run your own to send files
           </a>
         </span>
-        <button
-          type="button"
-          aria-label="Dismiss"
-          class="shrink-0 text-muted transition-colors hover:text-fg"
-          onClick={dismiss}
-        >
-          ✕
+        <button type="button" aria-label="Dismiss" class={bannerButton} onClick={dismiss}>
+          <XIcon class="h-3.5 w-3.5" />
         </button>
       </div>
     </Show>

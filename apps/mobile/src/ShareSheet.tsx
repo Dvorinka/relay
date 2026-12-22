@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ShareIntentFile } from "expo-share-intent";
 
 import { apiGet, apiPost, loadSessionToken } from "./lib/relay";
+import { C, display, sans, strong } from "./lib/theme";
 
 const MAX_BYTES = 25 * 1024 * 1024;
 
@@ -95,8 +96,8 @@ export function ShareSheet({ server, files, text, onDone }: Props) {
     } catch (e) {
       setError(
         e instanceof Error && e.message === "auth"
-          ? "Session expired — open Relay and sign in again."
-          : "Send failed — check the connection and try again.",
+          ? "You are signed out. Open Relay, sign in and share it again."
+          : "That did not send. Check your connection and try again.",
       );
       setBusy(false);
     }
@@ -132,7 +133,7 @@ export function ShareSheet({ server, files, text, onDone }: Props) {
         )}
         {skipped > 0 && (
           <Text style={styles.hint}>
-            {skipped} file{skipped > 1 ? "s" : ""} over 25 MiB skipped
+            {skipped} file{skipped > 1 ? "s" : ""} over 25 MB left out
           </Text>
         )}
 
@@ -140,13 +141,13 @@ export function ShareSheet({ server, files, text, onDone }: Props) {
           style={styles.caption}
           value={caption}
           onChangeText={setCaption}
-          placeholder="Add a note…"
-          placeholderTextColor="#6b6e75"
+          placeholder="Add a note"
+          placeholderTextColor={C.muted}
           multiline
         />
 
         {projects === null && !error && (
-          <ActivityIndicator color="#06b6d4" style={{ marginVertical: 16 }} />
+          <ActivityIndicator color={C.text} style={{ marginVertical: 16 }} />
         )}
         <FlatList
           data={projects ?? []}
@@ -184,7 +185,7 @@ export function ShareSheet({ server, files, text, onDone }: Props) {
             disabled={!projectId || busy}
           >
             {busy ? (
-              <ActivityIndicator color="#062a30" />
+              <ActivityIndicator color={C.on} />
             ) : (
               <Text style={styles.btnText}>Send</Text>
             )}
@@ -202,37 +203,38 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: "#0a0a0b",
+    backgroundColor: C.bg,
     justifyContent: "flex-end",
   },
   sheet: {
-    backgroundColor: "#131416",
+    backgroundColor: C.surface,
     borderTopLeftRadius: 18,
     borderTopRightRadius: 18,
     padding: 18,
     maxHeight: "82%",
     borderWidth: 1,
-    borderColor: "#232427",
+    borderColor: C.border,
   },
   title: {
-    color: "#e9e9eb",
-    fontSize: 17,
-    fontWeight: "600",
+    color: C.text,
+    ...display,
+    fontSize: 22,
     marginBottom: 12,
   },
   thumbs: { flexDirection: "row", gap: 8, marginBottom: 10 },
-  thumb: { width: 56, height: 56, borderRadius: 8, backgroundColor: "#1b1c1f" },
+  thumb: { width: 56, height: 56, borderRadius: 8, backgroundColor: C.border },
   thumbFile: { alignItems: "center", justifyContent: "center", padding: 4 },
-  thumbFileText: { color: "#9c9fa7", fontSize: 9, textAlign: "center" },
-  hint: { color: "#9c9fa7", fontSize: 12, marginBottom: 8 },
+  thumbFileText: { color: C.muted, ...sans, fontSize: 11, textAlign: "center" },
+  hint: { ...sans, color: C.muted, fontSize: 14, marginBottom: 8 },
   caption: {
     borderWidth: 1,
-    borderColor: "#232427",
+    borderColor: C.border,
     borderRadius: 10,
-    color: "#e9e9eb",
+    color: C.text,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    fontSize: 14,
+    ...sans,
+    fontSize: 16,
     minHeight: 40,
     maxHeight: 90,
     marginBottom: 10,
@@ -246,31 +248,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 8,
   },
-  projectActive: { backgroundColor: "#0f2a30" },
+  projectActive: { backgroundColor: C.border },
   projectKey: {
-    color: "#06b6d4",
-    fontSize: 12,
-    fontWeight: "700",
-    width: 40,
+    ...strong,
+    color: C.muted,
+    fontSize: 14,
+    width: 48,
   },
-  projectName: { color: "#e9e9eb", fontSize: 14, flex: 1 },
-  error: { color: "#e0655f", fontSize: 13, marginBottom: 8 },
+  projectName: { ...sans, color: C.text, fontSize: 16, flex: 1 },
+  error: { ...sans, color: C.bad, fontSize: 15, marginBottom: 8 },
   row: { flexDirection: "row", gap: 10, justifyContent: "flex-end" },
   btnGhost: {
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: "#232427",
+    borderColor: C.border,
   },
-  btnGhostText: { color: "#9c9fa7", fontSize: 14 },
+  btnGhostText: { ...strong, color: C.text, fontSize: 16 },
   btn: {
     paddingHorizontal: 22,
     paddingVertical: 10,
     borderRadius: 10,
-    backgroundColor: "#06b6d4",
+    backgroundColor: C.text,
     minWidth: 84,
     alignItems: "center",
   },
-  btnText: { color: "#062a30", fontSize: 14, fontWeight: "600" },
+  btnText: { ...strong, color: C.on, fontSize: 16 },
 });

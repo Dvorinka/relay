@@ -2,12 +2,12 @@ import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import type { OpsSummary } from "@relay/api-client";
 import { api } from "../lib/api";
 import { subscribe } from "../lib/events";
-import { opsDotCls, opsPillCls, stateTone } from "./OpsCard";
-import { PulseIcon } from "./icons";
+import { opsDotCls, stateTone } from "./OpsCard";
+import { secondaryButtonClass } from "./ui";
+import { timeAgo } from "../lib/time";
 
 // OpsBar — the control-center strip atop an intake_mode="ops" channel:
-// live service pills (worst first), a 30-day uptime strip, per-kind event
-// counts. Refetches when a meta post lands in this channel.
+// live service states (worst first) and a 30-day uptime strip. Refetches when a meta post lands in this channel.
 
 type Day = { date?: string; worst?: string; events?: number };
 type Service = {
@@ -21,19 +21,8 @@ type Service = {
 
 function dayTone(d: Day): string {
   const w = (d.worst ?? "no_data").toLowerCase();
-  if (w === "no_data") return "bg-faint/25";
-  return `${opsDotCls(stateTone(w))} opacity-80`;
-}
-
-function rel(ts?: string | null): string {
-  if (!ts) return "";
-  const diff = Date.now() - new Date(ts).getTime();
-  const m = Math.floor(diff / 60000);
-  if (m < 1) return "just now";
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
+  if (w === "no_data") return "bg-border-hi/60";
+  return opsDotCls(stateTone(w));
 }
 
 export function OpsBar(props: {
@@ -62,95 +51,80 @@ export function OpsBar(props: {
   const data = () => (summary() ?? null) as OpsSummary | null;
   const services = () => (data()?.services ?? []) as Service[];
   const days = () => (data()?.days ?? []) as Day[];
-  const kinds = () => Object.entries(data()?.kinds ?? {});
   const empty = () =>
     summary.state === "ready" && services().length === 0 && days().every(
       (d) => (d.events ?? 0) === 0,
     );
 
+  const troubled = () => services().filter((s) => ["bad", "warn"].includes(stateTone(s.state)));
+
   return (
-    <div class="border-b border-border bg-bg/60 px-3 py-2 sm:px-4">
-      <div class="flex items-center gap-2">
-        <PulseIcon class="h-3.5 w-3.5 text-accent" />
-        <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">
-          Ops
-        </span>
-        <Show when={data()?.last_event_at}>
-          <span class="text-[10.5px] text-faint">
-            last event {rel(data()?.last_event_at)}
-          </span>
-        </Show>
-        <div class="ml-auto flex items-center gap-2">
-          <For each={kinds()}>
-            {([k, n]) => (
-              <span class="rounded-full bg-hover px-1.5 py-px font-mono text-[9.5px] text-muted">
-                {k} {n}
+    <section aria-label="Service status" class="border-b border-border px-4 py-4 sm:px-6">
+      <Show
+        when={!empty()}
+        fallback={
+          <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
+            <p class="min-w-[min(100%,18rem)] flex-1 text-md">
+              <span class="block font-semibold">No service has reported in yet</span>
+              <span class="text-base text-muted">
+                Point an uptime checker, error tracker or deploy script here and its state shows up on this strip.
               </span>
-            )}
-          </For>
+            </p>
+            <button type="button" class={secondaryButtonClass} onClick={() => props.onSetup?.()}>
+              How to connect one
+            </button>
+          </div>
+        }
+      >
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 class="text-lg font-semibold">
+            {services().length === 0
+              ? "No services reporting"
+              : troubled().length === 0
+                ? "Everything is up"
+                : `${troubled().length} of ${services().length} need${troubled().length === 1 ? "s" : ""} attention`}
+          </h2>
+          <Show when={data()?.last_event_at}>
+            {(t) => <span class="text-base text-muted">Last word {timeAgo(t())}</span>}
+          </Show>
         </div>
-      </div>
-      <Show when={services().length > 0}>
-        <div class="mt-1.5 flex flex-wrap gap-1.5">
-          <For each={services()}>
-            {(s) => (
-              <span
-                class={`inline-flex items-center gap-1.5 rounded-full border border-border bg-bg px-2 py-0.5 text-[11px] font-medium text-fg`}
-                title={s.at ? `updated ${new Date(s.at).toLocaleString()}` : ""}
-              >
-                <span
-                  class={`h-1.5 w-1.5 rounded-full ${opsDotCls(stateTone(s.state))}`}
-                />
-                {s.service}
-                <span
-                  class={`rounded-full px-1 py-px text-[9px] font-semibold uppercase ${opsPillCls(stateTone(s.state))}`}
+        <Show when={services().length > 0}>
+          <ul class="mt-3 flex flex-wrap gap-2">
+            <For each={services()}>
+              {(s) => (
+                <li
+                  class="flex items-center gap-2.5 rounded-lg border border-border bg-surface py-1.5 pl-3 pr-3.5 text-base"
+                  title={s.at ? `Reported ${new Date(s.at).toLocaleString()}` : undefined}
                 >
-                  {s.state}
-                </span>
-                <Show when={s.latency_ms}>
-                  <span class="font-mono text-[9.5px] text-faint">
-                    {s.latency_ms}ms
+                  <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${opsDotCls(stateTone(s.state))}`} />
+                  <span class="font-semibold">{s.service}</span>
+                  <span class="text-muted">
+                    {s.state}
+                    <Show when={s.latency_ms}> in {s.latency_ms} ms</Show>
+                    <Show when={s.env}>, {s.env}</Show>
                   </span>
-                </Show>
-                <Show when={s.env}>
-                  <span class="font-mono text-[9px] text-faint">{s.env}</span>
-                </Show>
-              </span>
-            )}
-          </For>
-        </div>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+        <Show when={days().length > 0}>
+          <div class="mt-3.5 flex max-w-xl items-center gap-3 text-sm text-muted">
+            <span class="shrink-0">{days().length} days ago</span>
+            <div class="flex h-4 min-w-0 flex-1 items-stretch gap-[2px]">
+              <For each={days()}>
+                {(d) => (
+                  <span
+                    class={`min-w-0 flex-1 rounded-[2px] ${dayTone(d)}`}
+                    title={`${d.date ?? ""}: ${(d.worst ?? "no_data") === "no_data" ? "nothing reported" : `worst was ${d.worst}`}${d.events ? `, ${d.events} events` : ""}`}
+                  />
+                )}
+              </For>
+            </div>
+            <span class="shrink-0">Today</span>
+          </div>
+        </Show>
       </Show>
-      <Show when={days().length > 0}>
-        <div
-          class="mt-1.5 flex h-3 items-stretch gap-px overflow-hidden rounded"
-          title="30 days — color is the day's worst reported state"
-        >
-          <For each={days()}>
-            {(d) => (
-              <div
-                class={`flex-1 ${dayTone(d)}`}
-                title={`${d.date} — ${d.worst ?? "no data"}${d.events ? ` · ${d.events} events` : ""}`}
-              />
-            )}
-          </For>
-        </div>
-      </Show>
-      <Show when={empty()}>
-        <p class="mt-1.5 text-[11.5px] text-muted">
-          No signals yet — point an inbound hook at this channel and POST{" "}
-          <code class="rounded bg-hover px-1 font-mono text-[10px]">
-            {"{kind, service, state, latency_ms}"}
-          </code>{" "}
-          from any monitor.{" "}
-          <button
-            type="button"
-            class="font-medium text-accent hover:underline"
-            onClick={() => props.onSetup?.()}
-          >
-            Setup guide
-          </button>
-        </p>
-      </Show>
-    </div>
+    </section>
   );
 }

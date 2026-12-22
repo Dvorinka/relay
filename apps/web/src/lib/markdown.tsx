@@ -178,7 +178,7 @@ function linkifyExtension(projectId?: string) {
             return `<a href="${token.href}" target="_blank" rel="noreferrer" class="md-ref">${token.text}</a>`;
           }
           if (token.key && projectId) {
-            return `<a href="/app/p/${projectId}/k/${token.key}" class="md-ref">${token.key}</a>`;
+            return `<a href="/app/p/${projectId}/k/${token.key}" class="md-ref whitespace-nowrap">${token.key}</a>`;
           }
           return `<code class="md-ref-key">${token.text}</code>`;
         },
@@ -198,7 +198,7 @@ function codeRenderer(token: { text: string; lang?: string }): string {
   return (
     `<div class="md-pre"><div class="md-pre-head"><span>${label}</span>` +
     `<button type="button" class="md-pre-copy">copy</button></div>` +
-    `<pre><code>${escapeHtml(token.text)}</code></pre></div>`
+    `<pre tabindex="0"><code>${escapeHtml(token.text)}</code></pre></div>`
   );
 }
 

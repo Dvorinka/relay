@@ -1005,6 +1005,7 @@ const impl = {
     open_prs: [],
     recent_messages: [],
   }),
+  myQuestions: async () => ({ questions: [] }),
   mentions: async () => ({ mentions: [] }),
   listAgents: async () => ({ agents: [] }),
   listProjectAgents: async () => ({ agents: [] }),
@@ -1013,6 +1014,16 @@ const impl = {
   listWebhooks: async () => ({ webhooks: [], catalog: [] }),
   listAgentInvites: async () => ({ invites: [] }),
   listGitHubInstallations: async () => ({ installations: [] }),
+  listGitProviders: async () => ({ providers: [] }),
+  saveGitProvider: async () => {
+    throw new Error("Connect to a server to configure git providers.");
+  },
+  deleteGitProvider: async () => {
+    throw new Error("Connect to a server to configure git providers.");
+  },
+  testGitProvider: async () => {
+    throw new Error("Connect to a server to configure git providers.");
+  },
   listAvailableRepos: async () => ({ repos: [] }),
   mentionables: async (projectId: string) => ({
     users: [

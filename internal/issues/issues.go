@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Dvorinka/relay/internal/auth"
 	"github.com/Dvorinka/relay/internal/conversations"
@@ -147,7 +148,7 @@ func (s *Service) handleList(c *gin.Context) {
 	labelsByIssue := s.labelsFor(c, issueIDs(rows))
 	out := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, issueJSON(listRowToIssue(r), r.AssigneeName, r.AssigneeAvatar, labelsByIssue[r.ID.String()], p.Key, r.GithubRepoOwner, r.GithubRepoName, defs))
+		out = append(out, issueJSON(listRowToIssue(r), r.AssigneeName, r.AssigneeAvatar, r.AgentName, r.AgentAvatar, labelsByIssue[r.ID.String()], p.Key, r.GithubRepoOwner, r.GithubRepoName, defs))
 	}
 	c.JSON(http.StatusOK, gin.H{"issues": out})
 }
@@ -166,8 +167,8 @@ func (s *Service) handleCreate(c *gin.Context) {
 		return
 	}
 	req.Title = strings.TrimSpace(req.Title)
-	if len(req.Title) == 0 || len(req.Title) > 200 {
-		httpx.Error(c, http.StatusBadRequest, "bad_request", "title must be 1-200 characters")
+	if n := utf8.RuneCountInString(req.Title); n == 0 || n > 500 {
+		httpx.Error(c, http.StatusBadRequest, "bad_request", "title must be 1-500 characters")
 		return
 	}
 	if len(req.Description) > 20000 {
@@ -230,7 +231,7 @@ func (s *Service) handleCreate(c *gin.Context) {
 	s.linkLabels(c, row.ID, labelIDs)
 	s.record(c, row.ID, user.ID, "created", gin.H{"status": req.Status})
 	s.log.Info("issue created", zap.String("issue", p.Key+"-"+strconv.Itoa(int(num))))
-	out := issueJSON(row, pgtype.Text{}, pgtype.Text{}, s.issueLabels(c, row.ID), p.Key, pgtype.Text{}, pgtype.Text{}, defs)
+	out := issueJSON(row, pgtype.Text{}, pgtype.Text{}, pgtype.Text{}, pgtype.Text{}, s.issueLabels(c, row.ID), p.Key, pgtype.Text{}, pgtype.Text{}, defs)
 	s.publish(p.ID, "issue.created", out)
 	c.JSON(http.StatusCreated, out)
 }
@@ -242,7 +243,7 @@ func (s *Service) handleGet(c *gin.Context) {
 	pkey := s.projectKey(c, row.ProjectID)
 	activity := s.activityJSON(c, row.ID)
 	c.JSON(http.StatusOK, gin.H{
-		"issue":    issueJSON(forUserRowToIssue(row), row.AssigneeName, row.AssigneeAvatar, s.issueLabels(c, row.ID), pkey, row.GithubRepoOwner, row.GithubRepoName, s.defsFor(c.Request.Context(), row.ProjectID)),
+		"issue":    issueJSON(forUserRowToIssue(row), row.AssigneeName, row.AssigneeAvatar, row.AgentName, row.AgentAvatar, s.issueLabels(c, row.ID), pkey, row.GithubRepoOwner, row.GithubRepoName, s.defsFor(c.Request.Context(), row.ProjectID)),
 		"activity": activity,
 	})
 }
@@ -257,8 +258,12 @@ func (s *Service) handleUpdate(c *gin.Context) {
 	acts := []gin.H{}
 	if v, ok := raw["title"]; ok {
 		var t string
-		if json.Unmarshal(v, &t) != nil || len(strings.TrimSpace(t)) == 0 || len(t) > 200 {
-			httpx.Error(c, http.StatusBadRequest, "bad_request", "title must be 1-200 characters")
+		if json.Unmarshal(v, &t) != nil {
+			httpx.Error(c, http.StatusBadRequest, "bad_request", "title must be 1-500 characters")
+			return
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(t)); n == 0 || n > 500 {
+			httpx.Error(c, http.StatusBadRequest, "bad_request", "title must be 1-500 characters")
 			return
 		}
 		params.Title = pgtype.Text{String: t, Valid: true}
@@ -327,6 +332,31 @@ func (s *Service) handleUpdate(c *gin.Context) {
 		acts = append(acts, gin.H{"field": "assignee"})
 		old.AssigneeID = aid
 	}
+	if v, ok := raw["agent_id"]; ok {
+		var agid pgtype.UUID
+		if string(v) != "null" {
+			var s2 string
+			if json.Unmarshal(v, &s2) != nil || agid.Scan(s2) != nil || !agid.Valid {
+				httpx.Error(c, http.StatusBadRequest, "bad_request", "invalid agent_id")
+				return
+			}
+			okm, err := s.q.AgentInProjectWorkspace(c.Request.Context(), db.AgentInProjectWorkspaceParams{
+				ProjectID: old.ProjectID, AgentID: agid,
+			})
+			if err != nil || !okm {
+				httpx.Error(c, http.StatusBadRequest, "bad_request", "agent is not in this workspace")
+				return
+			}
+		}
+		if err := s.q.SetIssueAgent(c.Request.Context(), db.SetIssueAgentParams{
+			ID: old.ID, AgentID: agid,
+		}); err != nil {
+			httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
+			return
+		}
+		acts = append(acts, gin.H{"field": "agent"})
+		old.AgentID = agid
+	}
 	if v, ok := raw["label_ids"]; ok {
 		var ids []string
 		if json.Unmarshal(v, &ids) != nil || len(ids) > 20 {
@@ -366,7 +396,7 @@ func (s *Service) handleUpdate(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	out := issueJSON(byIDRowToIssue(fresh), fresh.AssigneeName, fresh.AssigneeAvatar, s.issueLabels(c, fresh.ID), s.projectKey(c, fresh.ProjectID), fresh.GithubRepoOwner, fresh.GithubRepoName, s.defsFor(c.Request.Context(), fresh.ProjectID))
+	out := issueJSON(byIDRowToIssue(fresh), fresh.AssigneeName, fresh.AssigneeAvatar, fresh.AgentName, fresh.AgentAvatar, s.issueLabels(c, fresh.ID), s.projectKey(c, fresh.ProjectID), fresh.GithubRepoOwner, fresh.GithubRepoName, s.defsFor(c.Request.Context(), fresh.ProjectID))
 	s.publish(fresh.ProjectID, "issue.updated", out)
 	c.JSON(http.StatusOK, out)
 }
@@ -446,7 +476,7 @@ func (s *Service) handlePushToGitHub(c *gin.Context) {
 		httpx.Error(c, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	out := issueJSON(byIDRowToIssue(fresh), fresh.AssigneeName, fresh.AssigneeAvatar, s.issueLabels(c, fresh.ID), s.projectKey(c, fresh.ProjectID), fresh.GithubRepoOwner, fresh.GithubRepoName, s.defsFor(c.Request.Context(), fresh.ProjectID))
+	out := issueJSON(byIDRowToIssue(fresh), fresh.AssigneeName, fresh.AssigneeAvatar, fresh.AgentName, fresh.AgentAvatar, s.issueLabels(c, fresh.ID), s.projectKey(c, fresh.ProjectID), fresh.GithubRepoOwner, fresh.GithubRepoName, s.defsFor(c.Request.Context(), fresh.ProjectID))
 	s.publish(fresh.ProjectID, "issue.updated", out)
 	c.JSON(http.StatusOK, out)
 }
@@ -562,7 +592,7 @@ func (s *Service) handleFromMessage(c *gin.Context) {
 			}
 		}
 	}
-	out := issueJSON(row, pgtype.Text{}, pgtype.Text{}, nil, proj.Key, pgtype.Text{}, pgtype.Text{}, s.defsFor(c.Request.Context(), proj.ID))
+	out := issueJSON(row, pgtype.Text{}, pgtype.Text{}, pgtype.Text{}, pgtype.Text{}, nil, proj.Key, pgtype.Text{}, pgtype.Text{}, s.defsFor(c.Request.Context(), proj.ID))
 	s.publish(msg.ProjectID, "issue.created", out)
 	c.JSON(http.StatusCreated, out)
 }
@@ -743,12 +773,14 @@ func authorJSON(kind string, id pgtype.UUID, name, avatar pgtype.Text) gin.H {
 	return gin.H{"kind": kind, "id": id.String(), "name": name.String, "avatar_url": av}
 }
 
-// issueJSON renders an issue; assignee fields come from the optional users
-// join on the read queries.
-func issueJSON(i db.Issue, assigneeName, assigneeAvatar pgtype.Text, labels []gin.H, projectKey string, ghOwner, ghRepo pgtype.Text, defs []statuses.Def) gin.H {
+// issueJSON renders an issue; assignee/agent fields come from the optional
+// joins on the read queries.
+func issueJSON(i db.Issue, assigneeName, assigneeAvatar, agentName, agentAvatar pgtype.Text, labels []gin.H, projectKey string, ghOwner, ghRepo pgtype.Text, defs []statuses.Def) gin.H {
 	var assignee gin.H
 	if i.AssigneeID.Valid {
 		assignee = authorJSON("user", i.AssigneeID, assigneeName, assigneeAvatar)
+	} else if i.AgentID.Valid {
+		assignee = authorJSON("agent", i.AgentID, agentName, agentAvatar)
 	}
 	out := gin.H{
 		"id": i.ID.String(), "project_id": i.ProjectID.String(),
@@ -858,6 +890,6 @@ func PublishCreated(hub *events.Hub, i db.Issue, projectKey string) {
 	}
 	pid, _ := uuid.FromBytes(i.ProjectID.Bytes[:])
 	hub.Publish(events.Event{Type: "issue.created", ProjectID: pid,
-		Data: map[string]any{"issue": issueJSON(i, pgtype.Text{}, pgtype.Text{}, nil,
+		Data: map[string]any{"issue": issueJSON(i, pgtype.Text{}, pgtype.Text{}, pgtype.Text{}, pgtype.Text{}, nil,
 			projectKey, pgtype.Text{}, pgtype.Text{}, nil)}})
 }

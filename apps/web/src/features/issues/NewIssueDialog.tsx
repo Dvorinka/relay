@@ -1,9 +1,8 @@
-import { Dialog } from "@ark-ui/solid";
 import type { IssuePriority, IssueStatus, Project } from "@relay/api-client";
 import { useNavigate } from "@solidjs/router";
 import { createResource, createSignal } from "solid-js";
-import { Portal } from "solid-js/web";
-import { FormError, inputClass, SubmitButton } from "../../components/ui";
+import { Modal } from "../../components/Modal";
+import { FormError, inputClass, secondaryButtonClass, SubmitButton } from "../../components/ui";
 import { api } from "../../lib/api";
 import { statusDefs } from "./meta";
 import { AssigneeSelect, LabelsPicker, PrioritySelect, StatusSelect } from "./fields";
@@ -65,83 +64,72 @@ export function NewIssueDialog(props: {
   }
 
   return (
-    <Dialog.Root
+    <Modal
       open={props.open}
-      onOpenChange={(d) => props.onOpenChange(d.open)}
+      onClose={() => props.onOpenChange(false)}
+      title="New issue"
+      note={`In ${props.project.name}.`}
     >
-      <Portal>
-        <Dialog.Backdrop class="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Positioner class="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto p-4 pt-[10vh]">
-          <Dialog.Content class="w-full max-w-lg rounded-md border border-border bg-surface p-5 shadow-lg outline-none">
-            <Dialog.Title class="text-[14px] font-semibold">
-              New issue
-            </Dialog.Title>
-            <form onSubmit={submit} class="mt-4 flex flex-col gap-4">
-              <input
-                ref={(el) => requestAnimationFrame(() => el.focus())}
-                type="text"
-                value={title()}
-                onInput={(e) => setTitle(e.currentTarget.value)}
-                placeholder="Issue title"
-                aria-label="Title"
-                required
-                maxlength={200}
-                class={inputClass}
-              />
-              <textarea
-                value={description()}
-                onInput={(e) => setDescription(e.currentTarget.value)}
-                placeholder="Description (markdown)"
-                aria-label="Description"
-                rows={4}
-                maxlength={20000}
-                class={`${inputClass} resize-y`}
-              />
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <StatusSelect
-                  defs={statusDefs(props.project)}
-                  label="Status"
-                  value={status()}
-                  onChange={setStatus}
-                />
-                <PrioritySelect
-                  label="Priority"
-                  value={priority()}
-                  onChange={setPriority}
-                />
-                <AssigneeSelect
-                  label="Assignee"
-                  members={members() ?? []}
-                  value={assigneeId()}
-                  onChange={setAssigneeId}
-                />
-              </div>
-              <LabelsPicker
-                label="Labels"
-                projectId={props.project.id}
-                labels={labels() ?? []}
-                value={labelIds()}
-                onChange={setLabelIds}
-                onLabelCreated={(l) =>
-                  mutateLabels((cur) => [...(cur ?? []), l])
-                }
-              />
-              <FormError message={error()} />
-              <div class="flex justify-end gap-2">
-                <Dialog.CloseTrigger
-                  type="button"
-                  class="inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-                >
-                  Cancel
-                </Dialog.CloseTrigger>
-                <SubmitButton pending={pending()}>
-                  {pending() ? "Creating..." : "Create issue"}
-                </SubmitButton>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Positioner>
-      </Portal>
-    </Dialog.Root>
+      <form onSubmit={submit} class="mt-4 flex flex-col gap-4">
+        <input
+          ref={(el) => requestAnimationFrame(() => el.focus())}
+          type="text"
+          value={title()}
+          onInput={(e) => setTitle(e.currentTarget.value)}
+          placeholder="What needs doing"
+          aria-label="Title"
+          required
+          maxlength={200}
+          class={inputClass}
+        />
+        <textarea
+          value={description()}
+          onInput={(e) => setDescription(e.currentTarget.value)}
+          placeholder="Anything worth knowing. Markdown works here"
+          aria-label="Description"
+          rows={4}
+          maxlength={20000}
+          class={`${inputClass} resize-y`}
+        />
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <StatusSelect
+            defs={statusDefs(props.project)}
+            label="Status"
+            value={status()}
+            onChange={setStatus}
+          />
+          <PrioritySelect
+            label="Priority"
+            value={priority()}
+            onChange={setPriority}
+          />
+          <AssigneeSelect
+            label="Assignee"
+            members={members() ?? []}
+            value={assigneeId()}
+            onChange={setAssigneeId}
+          />
+        </div>
+        <LabelsPicker
+          label="Labels"
+          projectId={props.project.id}
+          labels={labels() ?? []}
+          value={labelIds()}
+          onChange={setLabelIds}
+          onLabelCreated={(l) =>
+            mutateLabels((cur) => [...(cur ?? []), l])
+          }
+        />
+        <FormError message={error()} />
+        <div class="flex justify-end gap-2">
+          <button type="button" onClick={() => props.onOpenChange(false)} class={secondaryButtonClass}>
+            Cancel
+          </button>
+          <SubmitButton pending={pending()}>
+            {pending() ? "Creating" : "Create issue"}
+          </SubmitButton>
+        </div>
+      </form>
+    </Modal>
   );
 }

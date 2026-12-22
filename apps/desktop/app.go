@@ -306,34 +306,15 @@ func (a *App) serverDown(w http.ResponseWriter, r *http.Request, _ error) {
 	}
 	// Local mode is always offered; without the embedded SPA bundle the
 	// button explains why it's missing instead of dead-ending the user.
-	offline := `<small>Local mode needs a bundled web app — release builds include one.</small>`
+	offline := `<button type="button" class="choice" disabled><b>Work locally</b><span>This build came without the offline app. The downloads on GitHub include it.</span></button>`
 	if offlineAvailable() {
-		offline = `<button type="button" class="alt" onclick="location.href='/~desktop-offline'">Work locally — this device only</button>`
+		offline = `<button type="button" class="choice" onclick="location.href='/~desktop-offline'"><b>Work locally</b><span>Carry on with what is on this computer. You can connect again later.</span></button>`
 	}
-	w.Header().Set("Content-Type", "text/html")
-	w.WriteHeader(http.StatusBadGateway)
-	_, _ = fmt.Fprintf(w, `<!doctype html>
-<meta charset="utf-8">
-<title>Relay — server unreachable</title>
-<style>
-  body{background:#0a0a0b;color:#e9e9eb;font:14px/1.5 system-ui;display:flex;
-       align-items:center;justify-content:center;min-height:100vh;margin:0}
-  .wrap{display:flex;flex-direction:column;gap:10px;width:320px}
-  h2{margin:0;font-size:18px}
-  button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #232427;
-         background:#06b6d4;color:#062a30;font-weight:600;cursor:pointer}
-  button.alt{background:transparent;color:#9c9fa7;border-color:#232427}
-  small{color:#9c9fa7}
-  small strong{color:#e9e9eb;font-weight:600}
-</style>
-<div class="wrap">
-  <h2>Can't reach the Relay server</h2>
-  <small><strong>%s</strong> is not responding. Retrying every 15 seconds —
-  the app reconnects on its own when the server is back.</small>
-  <button onclick="location.reload()">Try again</button>
-  %s
-</div>
-<script>setTimeout(function(){location.reload()},15000)</script>`, html.EscapeString(host), offline)
+	shellPage(w, http.StatusBadGateway, "Can't reach the Relay server", fmt.Sprintf(`
+<p class="note">%s is not answering. Relay tries again every 15 seconds and opens by itself when the server is back.</p>
+<button type="button" onclick="location.reload()">Try again now</button>
+%s
+<script>setTimeout(function(){location.reload()},15000)</script>`, html.EscapeString(host), offline), true)
 }
 
 // workOffline is the "Work locally" button on the server-down page: flips to
@@ -355,6 +336,7 @@ func (a *App) buildHandler() http.Handler {
 	mux.HandleFunc("/~desktop-background", a.background)
 	mux.HandleFunc("/~desktop-window", a.windowMode)
 	mux.HandleFunc("/~desktop-offline", a.workOffline)
+	mux.HandleFunc("/~desktop-font/{name}", shellFont)
 	switch {
 	case a.cfg.Offline:
 		mux.Handle("/", spaHandler(webDist()))
@@ -739,7 +721,7 @@ func serveChoiceBridge(w http.ResponseWriter, offline bool) {
 	_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Relay</title>
 <script>try{%s}catch(e){}location.replace('/')</script>
 <noscript><meta http-equiv="refresh" content="0;url=/"></noscript>
-<p style="font:14px system-ui;color:#9c9fa7;padding:2rem">Continuing…</p>`, script)
+<p style="font:16px system-ui;padding:2rem">Opening Relay...</p>`, script)
 }
 
 // setupPage is the once-per-machine "which server?" screen — or "work
@@ -771,50 +753,27 @@ func (a *App) setupPage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Local mode is always offered; without the embedded SPA bundle the button
 	// explains why it's disabled instead of vanishing silently.
-	offline := `<button type="button" disabled
-	  title="Local mode needs a build that embeds the web app — release builds include it">
-	  Work offline — this device only</button>
-	<small>Local mode needs a bundled web app — release builds include one.</small>`
+	offline := `<button type="button" class="choice" disabled><b>On this device only</b><span>This build came without the offline app. The downloads on GitHub include it.</span></button>`
 	if offlineAvailable() {
-		offline = `<button type="button" onclick="location.search='?offline=1'">Work offline — this device only</button>`
+		offline = `<button type="button" class="choice" onclick="location.search='?offline=1'"><b>On this device only</b><span>Everything stays here and works offline. No account.</span></button>`
 	}
 	// Opt-in free hosted instance (limits disclosed, self-host recommended).
 	// Empty when RELAY_DEFAULT_SERVER="" disables it.
 	free := ""
 	if url := freeServerURL(); url != "" {
-		free = fmt.Sprintf(`<form method="get" action="/">
-  <input type="hidden" name="server_url" value="%s">
-  <button>Try the free hosted server</button>
-  <small>Shared free instance — messages sync, file attachments aren't stored.
-  For the full thing, self-host (one command).</small>
+		free = fmt.Sprintf(`<form class="plain" method="get" action="/">
+<input type="hidden" name="server_url" value="%s">
+<button class="choice"><b>On the free shared server</b><span>Nothing to set up. Messages sync, but it does not keep file attachments.</span></button>
 </form>`, html.EscapeString(url))
 	}
-	w.Header().Set("Content-Type", "text/html")
-	_, _ = fmt.Fprintf(w, `<!doctype html>
-<meta charset="utf-8">
-<title>Relay — connect</title>
-<style>
-  body{background:#0a0a0b;color:#e9e9eb;font:14px/1.5 system-ui;display:flex;
-       align-items:center;justify-content:center;min-height:100vh;margin:0}
-  .wrap{display:flex;flex-direction:column;gap:10px;width:320px}
-  form{display:flex;flex-direction:column;gap:10px}
-  h2{margin:0;font-size:18px}
-  input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #232427}
-  input{background:#131416;color:#e9e9eb}
-  button{background:#06b6d4;color:#062a30;font-weight:600;border:0;cursor:pointer}
-  .wrap>button{background:transparent;color:#9c9fa7;border-color:#232427}
-  .wrap>button:disabled{opacity:.45;cursor:not-allowed}
-  small{color:#9c9fa7}
-</style>
-<div class="wrap">
+	shellPage(w, http.StatusOK, "Where is your Relay?", fmt.Sprintf(`
+<p class="note">Type the address of the server you or your team run. You sign in on the next screen.</p>
 <form method="get" action="/">
-  <h2>Connect to a Relay server</h2>
-  <input name="server_url" placeholder="https://relay.example.com" autofocus required>
-  <button>Connect</button>
-  <small>Self-hosted URL — or http://localhost:8080 while developing.
-  After connecting, sign in in the app or through your browser.</small>
+<label for="url">Server address</label>
+<input id="url" name="server_url" placeholder="https://relay.example.com" autofocus required>
+<button>Connect</button>
 </form>
+<p class="or">No server?</p>
 %s
-%s
-</div>`, offline, free)
+%s`, offline, free), false)
 }

@@ -83,7 +83,7 @@ export interface SmtpSettingsInput {
 export interface UnreadConversation {
   conversation_id: string;
   project_id: string;
-  kind: "project" | "issue" | "brief" | "thread";
+  kind: "project" | "channel" | "issue" | "brief" | "thread";
   unread: number;
   first_unread_id?: string;
   issue_id?: string;
@@ -133,6 +133,10 @@ export type Board = components["schemas"]["Board"];
 export type FileEntry = components["schemas"]["FileEntry"];
 export type WebhookDelivery = components["schemas"]["WebhookDelivery"];
 
+export type GitProvider = components["schemas"]["GitProvider"];
+export type GitProviderSetting = components["schemas"]["GitProviderSetting"];
+export type GitProviderUpdateRequest = components["schemas"]["GitProviderUpdateRequest"];
+
 export interface LinkedRepo {
   id: string;
   owner: string;
@@ -140,6 +144,7 @@ export interface LinkedRepo {
   full_name: string;
   default_branch: string;
   installation_id: number;
+  provider?: GitProvider;
   url: string;
 }
 
@@ -349,6 +354,7 @@ export interface CommitDetail {
 // metadata for the picker (search, recent-first sort, project prefill).
 export interface AvailableRepo {
   installation_id: number;
+  provider?: GitProvider;
   full_name: string;
   owner: string;
   name: string;
@@ -427,6 +433,24 @@ export interface Mention {
   issue_id?: string;
   is_read: boolean;
   author: { name: string; avatar: string | null; kind: string };
+}
+
+/** An agent's request_input that is still waiting on the caller. */
+export interface OpenQuestion {
+  id: string;
+  body: string;
+  /** Ready-made answers; empty when the question is open-ended. */
+  options: string[];
+  created_at: string;
+  project_id: string;
+  conversation_id: string;
+  conversation_kind: string;
+  parent_message_id?: string;
+  parent_conversation_id?: string;
+  issue_id?: string;
+  agent: { id: string; name: string; avatar_url: string | null };
+  /** The message the question was asked about. */
+  context?: { author: string; body: string };
 }
 
 export interface UserProfile {
@@ -933,6 +957,28 @@ export function createClient(
       ),
     deleteGitHubApp: () =>
       request<void>("/api/github/app", { method: "DELETE" }),
+    listGitProviders: () =>
+      request<{ providers: GitProviderSetting[] }>("/api/settings/providers"),
+    saveGitProvider: (
+      provider: "gitlab" | "bitbucket",
+      input: GitProviderUpdateRequest,
+    ) =>
+      put<{ provider: GitProviderSetting }>(
+        `/api/settings/providers/${provider}`,
+        input,
+      ),
+    deleteGitProvider: (provider: "gitlab" | "bitbucket") =>
+      request<void>(`/api/settings/providers/${provider}`, {
+        method: "DELETE",
+      }),
+    testGitProvider: (
+      provider: "gitlab" | "bitbucket",
+      input?: { base_url?: string; token?: string },
+    ) =>
+      post<{ ok: boolean; repos: number }>(
+        `/api/settings/providers/${provider}/test`,
+        input ?? {},
+      ),
     listGitHubInstallations: (workspaceId: string) =>
       request<{
         installations: {
@@ -952,10 +998,12 @@ export function createClient(
         `/api/workspaces/${workspaceId}/github/installations/${installationId}/claim`,
         { method: "POST" },
       ),
-    listAvailableRepos: (workspaceId: string) =>
+    listAvailableRepos: (workspaceId: string, provider?: GitProvider | "all") =>
       request<{
         repos: AvailableRepo[];
-      }>(`/api/workspaces/${workspaceId}/github/repos`),
+      }>(
+        `/api/workspaces/${workspaceId}/github/repos${provider ? `?provider=${encodeURIComponent(provider)}` : ""}`,
+      ),
     listProjectRepos: (projectId: string) =>
       request<{ repos: LinkedRepo[] }>(
         `/api/projects/${projectId}/github/repos`,
@@ -964,6 +1012,7 @@ export function createClient(
       projectId: string,
       input: {
         installation_id: number;
+        provider?: GitProvider;
         owner: string;
         name: string;
         default_branch?: string;
@@ -1307,6 +1356,8 @@ export function createClient(
         reviews?: Record<string, number>;
         conversations?: UnreadConversation[];
       }>(`/api/me/unread`),
+    myQuestions: () =>
+      request<{ questions: OpenQuestion[] }>(`/api/me/questions`),
     mentions: () =>
       request<{ mentions: Mention[] }>(`/api/me/mentions`),
     // Cross-project dashboard feed: open issues, GitHub PRs, latest messages.

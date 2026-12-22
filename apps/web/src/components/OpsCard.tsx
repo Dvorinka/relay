@@ -22,8 +22,8 @@ export function opsMetaOf(msg: { meta?: unknown }): OpsMeta | null {
   const m = msg.meta;
   if (!m || typeof m !== "object" || Array.isArray(m)) return null;
   const meta = m as Record<string, unknown>;
-  // a lone kind tag isn't a card — need one real data point
-  const keys = Object.keys(meta).filter((k) => k !== "kind" && meta[k] != null);
+  // a lone kind tag isn't a card, and `options` belongs to a question
+  const keys = Object.keys(meta).filter((k) => k !== "kind" && k !== "options" && meta[k] != null);
   if (keys.length === 0) return null;
   return meta as OpsMeta;
 }
@@ -105,116 +105,61 @@ export function opsTone(meta: OpsMeta): Tone {
   return kindTone(meta.kind);
 }
 
-const toneClasses: Record<Tone, { frame: string; dot: string; pill: string }> = {
-  ok: {
-    frame: "border-emerald-500/60 bg-emerald-500/5",
-    dot: "bg-emerald-500",
-    pill: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-  },
-  warn: {
-    frame: "border-amber-500/60 bg-amber-500/5",
-    dot: "bg-amber-500",
-    pill: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-  },
-  bad: {
-    frame: "border-red-500/60 bg-red-500/5",
-    dot: "bg-red-500",
-    pill: "bg-red-500/15 text-red-600 dark:text-red-400",
-  },
-  idle: {
-    frame: "border-sky-500/60 bg-sky-500/5",
-    dot: "bg-sky-500",
-    pill: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
-  },
-  neutral: {
-    frame: "border-faint/60 bg-hover/40",
-    dot: "bg-faint",
-    pill: "bg-hover text-muted",
-  },
+const toneClasses: Record<Tone, { dot: string; pill: string }> = {
+  ok: { dot: "bg-good", pill: "bg-good/15 text-good" },
+  warn: { dot: "bg-warn", pill: "bg-warn/15 text-warn" },
+  bad: { dot: "bg-bad", pill: "bg-bad/15 text-bad" },
+  idle: { dot: "bg-info", pill: "bg-info/15 text-info" },
+  neutral: { dot: "bg-faint", pill: "bg-surface-2 text-muted" },
 };
 
-export function opsFrameCls(meta: OpsMeta): string {
-  return toneClasses[opsTone(meta)].frame;
-}
 export function opsDotCls(tone: Tone): string {
   return toneClasses[tone].dot;
 }
-export function opsPillCls(tone: Tone): string {
-  return toneClasses[tone].pill;
-}
-
-// OpsBanner — the structured head of a meta-carrying message: kind label,
-// service, state/level pill, latency, env/release chips. The markdown body
-// renders under it, unchanged.
+// OpsBanner - the head of a report from other software: what it is about,
+// what state it is in, then the details. The message body renders under it.
 export function OpsBanner(props: { meta: OpsMeta }): JSX.Element {
   const tone = () => opsTone(props.meta);
   const fieldEntries = () =>
     Object.entries(props.meta.fields ?? {}).slice(0, 8);
+  const state = () => props.meta.state ?? props.meta.level;
+  const details = () =>
+    [
+      props.meta.latency_ms != null ? `${props.meta.latency_ms} ms` : "",
+      props.meta.env ?? "",
+      props.meta.release ?? "",
+    ].filter(Boolean);
   return (
-    <div class="select-none">
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <Show when={props.meta.kind}>
-          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
-            {props.meta.kind}
-          </span>
+    <div>
+      <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-base">
+        <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${toneClasses[tone()].dot}`} />
+        <Show when={props.meta.service ?? props.meta.kind}>
+          {(name) => <span class="text-md font-semibold">{name()}</span>}
         </Show>
-        <Show when={props.meta.service}>
-          <span class="text-[12.5px] font-semibold text-fg">
-            {props.meta.service}
-          </span>
+        <Show when={state()}>
+          {(s) => <span class={`rounded-full px-2 py-px font-medium ${toneClasses[tone()].pill}`}>{s()}</span>}
         </Show>
-        <Show when={props.meta.state}>
-          <span
-            class={`inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide ${toneClasses[tone()].pill}`}
-          >
-            <span class={`h-1.5 w-1.5 rounded-full ${toneClasses[tone()].dot}`} />
-            {props.meta.state}
-          </span>
+        <Show when={props.meta.service && props.meta.kind}>
+          <span class="text-muted">{props.meta.kind}</span>
         </Show>
-        <Show when={props.meta.level && !props.meta.state}>
-          <span
-            class={`inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide ${toneClasses[levelTone(props.meta.level)].pill}`}
-          >
-            {props.meta.level}
-          </span>
-        </Show>
-        <Show when={props.meta.latency_ms != null}>
-          <span class="font-mono text-[10.5px] text-muted">
-            {props.meta.latency_ms}ms
-          </span>
-        </Show>
-        <Show when={props.meta.env}>
-          <span class="rounded bg-hover px-1 py-px font-mono text-[9.5px] text-muted">
-            {props.meta.env}
-          </span>
-        </Show>
-        <Show when={props.meta.release}>
-          <span class="rounded bg-hover px-1 py-px font-mono text-[9.5px] text-muted">
-            {props.meta.release}
-          </span>
+        <Show when={details().length > 0}>
+          <span class="text-muted">{details().join(", ")}</span>
         </Show>
         <Show when={props.meta.url}>
           {(u) => (
-            <a
-              href={u()}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-[10.5px] font-medium text-accent hover:underline"
-            >
-              source ↗
+            <a href={u()} target="_blank" rel="noopener noreferrer" class="link font-medium">
+              Open the source
             </a>
           )}
         </Show>
       </div>
       <Show when={fieldEntries().length > 0}>
-        <dl class="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-0.5 text-base">
           <For each={fieldEntries()}>
             {([k, v]) => (
               <>
-                <dt class="font-mono text-[10px] leading-5 text-faint">{k}</dt>
-                <dd class="truncate font-mono text-[11px] leading-5 text-muted">
-                  {v}
-                </dd>
+                <dt class="text-muted">{k}</dt>
+                <dd class="[overflow-wrap:anywhere]">{v}</dd>
               </>
             )}
           </For>

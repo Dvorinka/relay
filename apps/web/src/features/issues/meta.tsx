@@ -13,7 +13,7 @@ import { GhAvatar } from "../github/GitHub";
 // lanes arrive on Project.statuses.
 export const DEFAULT_STATUSES: StatusDef[] = [
   { id: "backlog", label: "Backlog", color: "#78716c" },
-  { id: "todo", label: "To do", color: "#0891b2" },
+  { id: "todo", label: "To do", color: "#2563eb" },
   { id: "in_progress", label: "In progress", color: "#d97706" },
   { id: "review", label: "In review", color: "#7c3aed" },
   { id: "other", label: "Other", color: "#64748b" },
@@ -102,7 +102,7 @@ export function PriorityGlyph(props: {
   return (
     <svg
       viewBox="0 0 12 12"
-      class={`${props.priority === "urgent" ? "text-red-600 dark:text-red-400" : "text-muted"} ${props.class ?? "h-3 w-3"}`}
+      class={`${props.priority === "urgent" ? "text-bad" : "text-muted"} ${props.class ?? "h-3 w-3"}`}
       aria-hidden="true"
     >
       <rect
@@ -135,7 +135,7 @@ export function PriorityGlyph(props: {
 
 export function LabelChip(props: { label: Label }) {
   return (
-    <span class="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted">
+    <span class="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-xs text-muted">
       <span
         class="h-1.5 w-1.5 rounded-full"
         style={{ "background-color": props.label.color }}
@@ -149,9 +149,9 @@ export function GitHubBadge(props: { issue: Issue }) {
   const gh = () => props.issue.github;
   const tone = (state?: string) =>
     state === "open"
-      ? "border-emerald-500/40 text-emerald-500"
+      ? "border-good/40 text-good"
       : state === "merged"
-        ? "border-violet-500/40 text-violet-400"
+        ? "border-merged/40 text-merged"
         : "border-border text-muted";
   return (
     <Show when={gh()}>
@@ -159,15 +159,11 @@ export function GitHubBadge(props: { issue: Issue }) {
         <Tip
           text={
             (g().kind === "pr"
-              ? `${g().repo}#${g().number} — pull request`
-              : `${g().repo}#${g().number} — GitHub issue`) +
+              ? `Pull request ${g().repo}#${g().number}`
+              : `GitHub issue ${g().repo}#${g().number}`) +
             (g().author ? ` by ${g().author}` : "")
           }
-          hint={
-            g().kind === "pr"
-              ? "Mirrored pull request — click to open it on GitHub."
-              : "Mirrored GitHub issue — click to open it on GitHub."
-          }
+          hint="Click to open it on GitHub."
           side="bottom"
         >
           <a
@@ -176,7 +172,7 @@ export function GitHubBadge(props: { issue: Issue }) {
             rel="noreferrer"
             aria-label={`${g().repo}#${g().number} ${g().state}`}
             onClick={(e) => e.stopPropagation()}
-            class={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors ${tone(g().state)} hover:bg-hover`}
+            class={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs transition-colors ${tone(g().state)} hover:bg-hover`}
           >
           <Show
             when={g().kind === "pr"}

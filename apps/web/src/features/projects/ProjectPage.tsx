@@ -1,6 +1,5 @@
 import {
   ApiClientError,
-  type AgentReview,
   type Issue,
   type JournalEntry,
   type Project,
@@ -15,47 +14,43 @@ import {
   createSignal,
   For,
   onCleanup,
+  Match,
   Show,
+  Switch,
 } from "solid-js";
-import { Avatar } from "@ark-ui/solid";
 import {
-  BotIcon,
-  BulbIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
   CommitIcon,
-  DownloadIcon,
-  ExternalLinkIcon,
-  GitBranchIcon,
   GitPullRequestIcon,
   IssueIcon,
   PlusIcon,
-  ReviewIcon,
-  SettingsIcon,
   TrashIcon,
   UsersIcon,
   XIcon,
 } from "../../components/icons";
 import {
   ColorField,
+  Field,
   FormError,
-  ImageURLField,
   inputClass,
-  Spinner,
+  secondaryButtonClass,
+  Segmented,
   SubmitButton,
   Tip,
 } from "../../components/ui";
+import { turnVerb } from "../../components/Frame";
+import { Baton, Face, ProjectTile } from "../../components/glyphs";
 import { Select } from "../../components/Select";
 import { api } from "../../lib/api";
-import { copyText } from "../../lib/clipboard";
 import { confirmDestructive } from "../../components/Confirm";
 import { openProfile } from "../../components/ProfileModal";
-import { mediaURL, net } from "../../lib/net";
+import { net } from "../../lib/net";
 import { subscribe } from "../../lib/events";
-import { initials } from "../../lib/text";
+import { messagePreview } from "../../lib/text";
 import { timeAgo } from "../../lib/time";
 import { useProjects } from "../../stores/projects";
 import {
@@ -67,98 +62,38 @@ import {
   viewingForUser,
 } from "../../stores/presence";
 import { useSession } from "../../stores/session";
+import { useTurn } from "../../stores/turn";
+import {
+  CopyValue,
+  PictureRow,
+  SettingRow,
+  SettingsCard,
+  SettingsSection,
+} from "../../components/settings";
+import { ProjectHead, useBaton, type ProjectTab } from "./ProjectHead";
 import { RepoPicker } from "../../components/RepoPicker";
 import { Conversation } from "../conversations/Conversation";
-import { DevelopmentPanel, markGitHub } from "../github/GitHub";
+import { DevelopmentPanel, ProviderMark } from "../github/GitHub";
 import { GitLog } from "../github/GitLog";
 import { PullRequestList } from "../github/PullRequestList";
 import { IssueList } from "../issues/IssueList";
 import { ProjectConfigSections } from "../issues/ProjectSettings";
-import { isClosed, statusDefs, StatusDot } from "../issues/meta";
+import { isClosed, statusDefs } from "../issues/meta";
 import { Reviews } from "../reviews/Reviews";
 import { WebhooksSection } from "../webhooks/Webhooks";
 import { openCommit } from "../github/CommitModal";
 import { openGhIssue } from "../github/GitHubIssueModal";
 
-type View =
-  | "issues"
-  | "pulls"
-  | "reviews"
-  | "development"
-  | "commits"
-  | "settings";
+type View = Exclude<ProjectTab, "chat" | "board">;
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "issues", label: "Issues" },
   { id: "pulls", label: "Pull requests" },
   { id: "reviews", label: "Reviews" },
-  { id: "development", label: "Development" },
+  { id: "development", label: "Code" },
   { id: "commits", label: "Commits" },
   { id: "settings", label: "Project settings" },
 ];
-
-function BoardIcon(props: { class?: string }) {
-  return (
-    <svg
-      class={props.class}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    >
-      <rect x="3" y="3" width="5" height="18" rx="1.5" />
-      <rect x="10" y="3" width="5" height="12" rx="1.5" />
-      <rect x="17" y="3" width="5" height="8" rx="1.5" />
-    </svg>
-  );
-}
-
-function HashIcon(props: { class?: string }) {
-  return (
-    <svg
-      class={props.class}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    >
-      <line x1="4" y1="9" x2="20" y2="9" />
-      <line x1="4" y1="15" x2="20" y2="15" />
-      <line x1="10" y1="3" x2="8" y2="21" />
-      <line x1="16" y1="3" x2="14" y2="21" />
-    </svg>
-  );
-}
-
-function HeadButton(props: {
-  title: string;
-  hint?: string;
-  active?: boolean;
-  onClick: () => void;
-  children: any;
-}) {
-  return (
-    <Tip text={props.title} hint={props.hint} side="bottom">
-      <button
-        type="button"
-        aria-label={props.title}
-        aria-pressed={props.active}
-        onClick={props.onClick}
-        class={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-          props.active
-            ? "bg-accent/10 text-accent"
-            : "text-muted hover:bg-hover hover:text-fg"
-        }`}
-      >
-        {props.children}
-      </button>
-    </Tip>
-  );
-}
 
 // Each rail section collapses via its header chevron; the closed state
 // persists per section id across sessions.
@@ -178,8 +113,8 @@ function RailSection(props: {
       return !v;
     });
   return (
-    <section class="px-4 pt-4">
-      <h3 class="mb-2 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.07em] text-muted/80">
+    <section class="pl-4 pr-7 pt-5">
+      <h2 class="mb-1.5 flex items-center text-base font-semibold">
         <button
           type="button"
           onClick={toggle}
@@ -188,16 +123,14 @@ function RailSection(props: {
           class="flex min-w-0 flex-1 items-center gap-1 text-left transition-colors hover:text-fg"
         >
           <ChevronDownIcon
-            class={`h-3 w-3 shrink-0 transition-transform ${closed() ? "-rotate-90" : ""}`}
+            class={`order-last h-3 w-3 shrink-0 text-faint transition-transform ${closed() ? "-rotate-90" : ""}`}
           />
           <span class="truncate">{props.label}</span>
         </button>
         <Show when={props.count !== undefined}>
-          <span class="ml-auto rounded-md bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted">
-            {props.count}
-          </span>
+          <span class="ml-auto text-sm font-normal tabular-nums text-muted">{props.count}</span>
         </Show>
-      </h3>
+      </h2>
       <Show when={!closed()}>{props.children}</Show>
     </section>
   );
@@ -301,13 +234,10 @@ function TodoList(props: {
   return (
     <div class="flex flex-col gap-1">
       <Show when={working().length > 0}>
-        <p class="mb-0.5 flex items-center gap-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-          <span class="relative flex h-2 w-2">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-60" />
-            <span class="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
-          </span>
-          {working().map((t) => t.agent?.name ?? "Someone").join(", ")}{" "}
-          working — {working().length} active
+        <p class="mb-1 flex items-center gap-1.5 text-sm text-muted">
+          <Baton state="working" decorative class="h-4 w-4" />
+          {[...new Set(working().map((t) => t.agent?.name ?? "Someone"))].join(", ")} on{" "}
+          {working().length} {working().length === 1 ? "item" : "items"} now
         </p>
       </Show>
       <form onSubmit={add} class="flex gap-1.5">
@@ -315,9 +245,9 @@ function TodoList(props: {
           type="text"
           value={text()}
           onInput={(e) => setText(e.currentTarget.value)}
-          placeholder="Add a todo…"
+          placeholder="Add something to do"
           aria-label="New todo"
-          class={`${inputClass} !py-1 text-[12.5px]`}
+          class={`${inputClass} !py-1 text-sm`}
         />
         <button
           type="submit"
@@ -333,7 +263,7 @@ function TodoList(props: {
           <button
             type="button"
             onClick={() => (selecting() ? endSelecting() : setSelecting(true))}
-            class="text-[11px] font-medium text-muted transition-colors hover:text-accent"
+            class="text-xs font-medium text-muted transition-colors hover:text-fg"
           >
             {selecting() ? "Done" : "Select"}
           </button>
@@ -347,7 +277,7 @@ function TodoList(props: {
                     : new Set(props.todos.map((t) => t.id)),
                 )
               }
-              class="text-[11px] font-medium text-muted transition-colors hover:text-accent"
+              class="text-xs font-medium text-muted transition-colors hover:text-fg"
             >
               {selected().size === props.todos.length
                 ? "Select none"
@@ -357,7 +287,7 @@ function TodoList(props: {
               type="button"
               disabled={selected().size === 0}
               onClick={() => void removeSelected()}
-              class="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-red-500 transition-colors hover:bg-red-500/10 disabled:opacity-40"
+              class="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-bad transition-colors hover:bg-bad/10 disabled:opacity-40"
             >
               <TrashIcon class="h-3 w-3" />
               Delete
@@ -368,13 +298,13 @@ function TodoList(props: {
       </Show>
       <For
         each={sorted()}
-        fallback={<p class="text-[12px] text-muted">Nothing tracked yet.</p>}
+        fallback={<p class="text-sm text-muted">Nothing on the list. Agents add to it as they work.</p>}
       >
         {(t) => (
           <div
             class={`group flex items-start gap-2 rounded-md px-1 py-1 transition-colors hover:bg-hover ${
               selecting() ? "cursor-pointer" : ""
-            } ${selecting() && selected().has(t.id) ? "bg-accent/5" : ""}`}
+            } ${selecting() && selected().has(t.id) ? "bg-surface-2" : ""}`}
             onClick={() => {
               if (selecting()) toggleSelected(t.id);
             }}
@@ -384,7 +314,7 @@ function TodoList(props: {
                 aria-hidden="true"
                 class={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors ${
                   selected().has(t.id)
-                    ? "border-accent bg-accent text-white"
+                    ? "border-fg bg-fg text-bg"
                     : "border-muted/60 text-transparent"
                 }`}
               >
@@ -402,16 +332,16 @@ function TodoList(props: {
               }}
               class={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors ${
                 t.done
-                  ? "border-accent bg-accent text-white"
+                  ? "border-fg bg-fg text-bg"
                   : t.status === "in_progress"
-                    ? "border-amber-500 text-transparent"
-                    : "border-muted/60 text-transparent hover:border-accent"
+                    ? "border-warn text-transparent"
+                    : "border-muted/60 text-transparent hover:border-fg"
               }`}
             >
               <CheckIcon class="h-2.5 w-2.5" />
             </button>
             <span
-              class={`min-w-0 flex-1 text-[12.5px] leading-snug ${
+              class={`min-w-0 flex-1 text-sm leading-snug ${
                 t.done
                   ? "text-muted line-through"
                   : t.status === "in_progress"
@@ -420,14 +350,10 @@ function TodoList(props: {
               }`}
             >
               {t.content}
-              <Show when={t.status === "in_progress"}>
-                <span class="ml-1 text-[10.5px] font-medium text-amber-600 dark:text-amber-400">
-                  in progress
-                </span>
-              </Show>
-              <Show when={t.agent}>
-                <span class="ml-1 text-[10.5px] text-muted">
-                  · {t.agent!.name}
+              <Show when={t.agent || t.status === "in_progress"}>
+                <span class="block text-xs font-normal text-muted">
+                  {t.agent?.name ?? "Someone"}
+                  {t.status === "in_progress" ? " is on it" : ""}
                 </span>
               </Show>
             </span>
@@ -438,7 +364,7 @@ function TodoList(props: {
                 void remove(t);
               }}
               aria-label="Delete todo"
-              class="invisible shrink-0 rounded p-0.5 text-muted transition-colors hover:text-red-500 group-hover:visible"
+              class="invisible shrink-0 rounded p-0.5 text-muted transition-colors hover:text-bad group-hover:visible"
             >
               <TrashIcon class="h-3 w-3" />
             </button>
@@ -450,94 +376,45 @@ function TodoList(props: {
   );
 }
 
-// Status-colored left edge, matching design/design.html's issue cards.
-const ISSUE_EDGE: Record<string, string> = {
-  backlog: "border-l-faint",
-  todo: "border-l-blue-500",
-  in_progress: "border-l-amber-500",
-  review: "border-l-violet-500",
-};
+const railRow =
+  "flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover";
 
 function MiniIssue(props: { project: Project; issue: Issue }) {
+  const baton = useBaton();
   return (
-    <A
-      href={`/app/p/${props.project.id}/i/${props.issue.id}`}
-      class={`block rounded-lg border border-l-2 border-border bg-surface px-3 py-2 transition-colors hover:border-muted/60 ${
-        ISSUE_EDGE[props.issue.status] ?? "border-l-border"
-      }`}
-    >
-      <div class="flex items-baseline gap-2">
-        <span class="font-mono text-[10.5px] font-medium text-accent">
-          {props.project.key}-{props.issue.number}
+    <A href={`/app/p/${props.project.id}/i/${props.issue.id}`} class={railRow}>
+      <Baton state={baton(props.issue, props.project)} class="mt-0.5 h-4.5 w-4.5" />
+      <span class="min-w-0">
+        <span class="line-clamp-2 text-base font-medium leading-snug">{props.issue.title}</span>
+        <span class="block truncate text-sm text-muted">
+          {props.issue.key}
+          {props.issue.assignee ? `, ${props.issue.assignee.name}` : ""}
         </span>
-        <span class="min-w-0 flex-1 truncate text-[12.5px] font-medium">
-          {props.issue.title}
-        </span>
-      </div>
-      <div class="mt-1 flex items-center gap-2 text-[11px] text-muted">
-        <StatusDot
-          status={props.issue.status}
-          defs={statusDefs(props.project)}
-          class="h-1.5 w-1.5"
-        />
-        <Show when={props.issue.assignee}>
-          {(a) => <span class="truncate">{a().name}</span>}
-        </Show>
-        <span class="ml-auto shrink-0">{timeAgo(props.issue.created_at)}</span>
-      </div>
+      </span>
     </A>
   );
 }
 
-function MiniReview(props: { review: AgentReview; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={props.onOpen}
-      class="block w-full rounded-lg border border-l-2 border-border border-l-violet-500 bg-surface px-3 py-2 text-left transition-colors hover:border-muted/60"
-    >
-      <div class="flex items-baseline gap-2">
-        <span class="font-mono text-[10.5px] font-medium text-violet-500">
-          REV
-        </span>
-        <span class="min-w-0 flex-1 truncate text-[12.5px] font-medium">
-          {props.review.title}
-        </span>
-      </div>
-      <div class="mt-1 flex items-center gap-2 text-[11px] text-muted">
-        <span class="truncate">{props.review.agent.name ?? "agent"}</span>
-        <span class="ml-auto shrink-0">
-          {props.review.created_at ? timeAgo(props.review.created_at) : ""}
-        </span>
-      </div>
-    </button>
-  );
-}
-
 const JOURNAL_KINDS: Record<string, { label: string; dot: string }> = {
-  note: { label: "note", dot: "bg-slate-400" },
-  work_started: { label: "started", dot: "bg-blue-500" },
-  work_finished: { label: "finished", dot: "bg-emerald-500" },
-  review_submitted: { label: "review", dot: "bg-violet-500" },
-  review_resolved: { label: "verdict", dot: "bg-amber-500" },
-  todo_done: { label: "todo", dot: "bg-emerald-500" },
+  note: { label: "noted", dot: "bg-info" },
+  work_started: { label: "started", dot: "bg-info" },
+  work_finished: { label: "finished", dot: "bg-good" },
+  review_submitted: { label: "asked for review", dot: "bg-merged" },
+  review_resolved: { label: "got a verdict", dot: "bg-warn" },
+  todo_done: { label: "ticked off", dot: "bg-good" },
 };
 
 function JournalCard(props: { entry: JournalEntry }) {
   const meta = () =>
-    JOURNAL_KINDS[props.entry.kind] ?? { label: props.entry.kind, dot: "bg-slate-400" };
+    JOURNAL_KINDS[props.entry.kind] ?? { label: props.entry.kind, dot: "bg-info" };
   return (
-    <div class="rounded-lg border border-border bg-surface px-3 py-2">
-      <div class="flex items-center gap-2 text-[11px] text-muted">
-        <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dot}`} />
-        <span class="font-medium uppercase tracking-wide text-[10px]">{meta().label}</span>
-        <span class="truncate">{props.entry.actor.name}</span>
-        <span class="ml-auto shrink-0">{timeAgo(props.entry.created_at)}</span>
-      </div>
-      <p class="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-snug">
-        {props.entry.body}
+    <li class="relative pl-4">
+      <span class={`absolute left-0 top-[7px] h-1.5 w-1.5 rounded-full ${meta().dot}`} />
+      <p class="line-clamp-3 break-words text-sm leading-snug">{props.entry.body}</p>
+      <p class="mt-0.5 text-xs text-muted">
+        {props.entry.actor.name} {meta().label} {timeAgo(props.entry.created_at)}
       </p>
-    </div>
+    </li>
   );
 }
 
@@ -578,6 +455,7 @@ function RailSearch(props: {
   members: { name: string }[];
   agents: { name: string }[];
   projects: { key: string; name: string }[];
+  onCollapse: () => void;
 }) {
   const [q, setQ] = createSignal("");
   const [results, setResults] = createSignal<SearchResults | null>(null);
@@ -673,11 +551,12 @@ function RailSearch(props: {
   }
 
   return (
-    <div class="px-4 pt-4">
-      <div class="relative">
+    <div class="pl-4 pr-3 pt-3.5">
+      <div class="flex items-center gap-1">
+      <div class="relative min-w-0 flex-1">
         <Tip
           text="Search this project"
-          hint="Qualifiers: from:name · in:KEY · has:image|file|link · mentions:name · before:/after:YYYY-MM-DD · during:YYYY-MM"
+          hint="Narrow it with from:name, in:KEY, has:image, mentions:name, before:2026-01-31 or during:2026-01"
           side="bottom"
           class="block"
         >
@@ -685,7 +564,7 @@ function RailSearch(props: {
             ref={(el) => (inputEl = el)}
             type="text"
             value={q()}
-            placeholder="Search"
+            placeholder="Search this project"
             aria-label="Search this project"
             onInput={(e) => onInput(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
             onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
@@ -715,12 +594,12 @@ function RailSearch(props: {
                 e.currentTarget.blur();
               }
             }}
-            class="h-8 w-full rounded-md border border-transparent bg-surface px-2.5 pr-7 text-[12.5px] placeholder:text-muted/70 focus:border-accent/50 focus:outline-none"
+            class="h-8 w-full rounded-md border border-border bg-surface px-2.5 pr-7 text-base placeholder:text-faint focus:border-border-hi focus:outline-none"
           />
         </Tip>
         <Show when={suggestions().length > 0}>
           <div class="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
-            <p class="border-b border-border/60 px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide text-faint">
+            <p class="border-b border-border/60 px-2.5 py-1 text-xs font-medium text-faint">
               {QUALIFIER_HINTS[activeToken(q(), caret())!.qual]}
             </p>
             <For each={suggestions().slice(0, 8)}>
@@ -731,12 +610,12 @@ function RailSearch(props: {
                     e.preventDefault();
                     applySuggestion(s.value);
                   }}
-                  class={`flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left text-[12.5px] ${
-                    i() === curIdx() ? "bg-accent-soft text-fg" : "text-muted hover:bg-hover"
+                  class={`flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left text-sm ${
+                    i() === curIdx() ? "bg-surface-2 text-fg" : "text-muted hover:bg-hover"
                   }`}
                 >
                   <span class="min-w-0 flex-1 truncate font-medium">{s.label}</span>
-                  <span class="shrink-0 text-[10.5px] text-faint">{s.detail}</span>
+                  <span class="shrink-0 text-xs text-faint">{s.detail}</span>
                 </button>
               )}
             </For>
@@ -755,6 +634,16 @@ function RailSearch(props: {
             <XIcon class="h-3 w-3" />
           </button>
         </Show>
+      </div>
+        <button
+          type="button"
+          onClick={props.onCollapse}
+          title="Collapse this panel"
+          aria-label="Collapse this panel"
+          class="flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-fg"
+        >
+          <ChevronRightIcon class="h-4 w-4" />
+        </button>
       </div>
       <SearchResultsView results={results()} query={q().trim()} />
     </div>
@@ -783,7 +672,7 @@ function SearchResultsView(props: {
         return (
           <div class="mt-3 flex flex-col gap-3 border-b border-border pb-4">
             <div class="flex items-center justify-between">
-              <p class="text-[11px] font-medium uppercase tracking-[0.07em] text-muted/80">
+              <p class="text-sm font-semibold">
                 {empty() ? `No results for “${props.query}”` : "Results"}
               </p>
               <Show when={r().messages.length > 1}>
@@ -791,7 +680,7 @@ function SearchResultsView(props: {
                   ariaLabel="Sort results"
                   value={sort()}
                   onChange={(v) => setSort(v as "relevant" | "newest" | "oldest")}
-                  triggerClass="h-6 rounded border border-border bg-surface px-1 text-[10.5px] text-muted focus:border-accent focus:outline-none"
+                  triggerClass="h-6 rounded border border-border bg-surface px-1 text-xs text-muted focus:border-fg focus:outline-none"
                   options={[
                     { value: "relevant", label: "Relevant" },
                     { value: "newest", label: "Newest" },
@@ -804,9 +693,9 @@ function SearchResultsView(props: {
               {(i) => (
                 <A
                   href={`/app/p/${i.project_id}/i/${i.id}`}
-                  class="flex items-center gap-2 text-[12.5px] transition-colors hover:text-accent"
+                  class="flex items-center gap-2 text-sm transition-colors hover:text-fg"
                 >
-                  <span class="font-mono text-[10.5px] text-accent">
+                  <span class="tabular-nums text-xs text-fg">
                     {i.key}
                   </span>
                   <span class="truncate">{i.title}</span>
@@ -817,18 +706,18 @@ function SearchResultsView(props: {
               {(m) => (
                 <A
                   href={`/app/p/${m.project_id}?msg=${m.id}`}
-                  class="block text-[12px] text-muted transition-colors hover:text-fg"
+                  class="block text-sm text-muted transition-colors hover:text-fg"
                 >
                   <span class="font-medium text-fg">{m.author}</span>
                   {": "}
-                  {m.body.slice(0, 90)}
+                  {messagePreview(m.body).slice(0, 90)}
                 </A>
               )}
             </For>
             <For each={r().todos.slice(0, 3)}>
               {(t) => (
-                <p class="text-[12px] text-muted">
-                  {t.done ? "☑" : "☐"} {t.content}
+                <p class="text-sm text-muted">
+                  {t.content}{t.done ? " (done)" : ""}
                 </p>
               )}
             </For>
@@ -846,13 +735,11 @@ function ContextRail(props: {
 }) {
   const session = useSession();
   const projects = useProjects();
+  const { turn } = useTurn();
+  const baton = useBaton();
   const [issues, { refetch: refetchIssues }] = createResource(
     () => props.project.id,
     async (id) => (await api.listIssues(id)).issues,
-  );
-  const [reviews, { refetch: refetchReviews }] = createResource(
-    () => props.project.id,
-    async (id) => (await api.listReviews(id, "pending")).reviews,
   );
   const [todos, { refetch: refetchTodos }] = createResource(
     () => props.project.id,
@@ -888,7 +775,6 @@ function ContextRail(props: {
       refetchIssues();
       refetchTodos();
       refetchJournal();
-      refetchReviews();
       refetchAgents();
       refetchMembers();
       refetchDev();
@@ -898,7 +784,6 @@ function ContextRail(props: {
     if (e.type.startsWith("issue.")) refetchIssues();
     if (e.type.startsWith("todo.")) refetchTodos();
     if (e.type === "journal.changed") refetchJournal();
-    if (e.type.startsWith("review.")) refetchReviews();
     if (e.type === "agent.changed") {
       refetchAgents();
       refetchMembers();
@@ -908,12 +793,14 @@ function ContextRail(props: {
   onCleanup(unsub);
 
   // PR mirrors carry github.kind="pr" — they're pull requests, not issues.
-  // Counts show the full open set; cards cap at 3 with an "all" link.
+  // Counts show the full open set; the list is short, held work first.
+  const RANK = { yours: 0, working: 1, person: 2, open: 3, done: 4 };
   const openIssues = createMemo(() =>
-    (issues.latest ?? []).filter(
-      (i) => i.github?.kind !== "pr" && !isClosed(i.status, statusDefs(props.project)),
-    ),
+    (issues.latest ?? [])
+      .filter((i) => i.github?.kind !== "pr" && !isClosed(i.status, statusDefs(props.project)))
+      .sort((a, b) => RANK[baton(a, props.project)] - RANK[baton(b, props.project)]),
   );
+  const withYou = () => turn().filter((i) => i.projectId === props.project.id);
   const openPRs = createMemo(() =>
     (issues.latest ?? []).filter(
       (i) => i.github?.kind === "pr" && !isClosed(i.status, statusDefs(props.project)),
@@ -937,7 +824,7 @@ function ContextRail(props: {
   const conversationLabel = (id: string) => {
     if (props.mainConversationId === id) return "project chat";
     const ch = (channels.latest ?? []).find((c) => c.id === id);
-    return ch?.name ? `#${ch.name}` : "a conversation";
+    return ch?.name ? ch.name : "a conversation";
   };
   const viewingLabel = (userId: string) => {
     const labels = [
@@ -945,7 +832,7 @@ function ContextRail(props: {
     ];
     if (labels.length === 0) return "";
     if (labels.length === 1) return `viewing ${labels[0]}`;
-    return `viewing ${labels[0]} +${labels.length - 1}`;
+    return `viewing ${labels[0]} and ${labels.length - 1} more`;
   };
 
   // Rail width + collapse persist across sessions. Collapsed keeps a thin
@@ -985,12 +872,9 @@ function ContextRail(props: {
       [
         { icon: IssueIcon, count: openIssues().length, act: () => props.onOpenView("issues"), tip: "Open issues" },
         { icon: GitPullRequestIcon, count: openPRs().length, act: () => props.onOpenView("pulls"), tip: "Open pull requests" },
-        { icon: ReviewIcon, count: reviews.latest?.length ?? 0, act: () => props.onOpenView("reviews"), tip: "Reviews" },
-        { icon: CommitIcon, count: null, act: () => props.onOpenView("commits"), tip: "Recent commits" },
-        { icon: UsersIcon, count: members.latest?.length ?? 0, act: toggleCollapsed, tip: "Members" },
-        { icon: BotIcon, count: agents.latest?.length ?? 0, act: toggleCollapsed, tip: "Agents" },
+        { icon: CheckIcon, count: (todos.latest ?? []).filter((t) => !t.done).length, act: toggleCollapsed, tip: "To do" },
+        { icon: UsersIcon, count: null, act: toggleCollapsed, tip: "People and agents" },
         { icon: ClockIcon, count: null, act: toggleCollapsed, tip: "Work journal" },
-        { icon: CheckIcon, count: (todos.latest ?? []).filter((t) => !t.done).length, act: toggleCollapsed, tip: "Open todos" },
       ] as const,
   );
 
@@ -998,7 +882,7 @@ function ContextRail(props: {
     <Show
       when={!collapsed()}
       fallback={
-        <aside class="hidden h-full w-12 shrink-0 flex-col items-center gap-1 border-l border-border bg-bg py-2 lg:flex">
+        <aside class="hidden h-full w-14 shrink-0 flex-col items-center gap-1 border-l border-border bg-bg py-2 pr-2 lg:flex">
           <Tip text="Expand panel" hint="Show the project context rail">
             <button
               type="button"
@@ -1019,7 +903,7 @@ function ContextRail(props: {
                 >
                   <s.icon class="h-4 w-4" />
                   <Show when={s.count !== null && s.count > 0}>
-                    <span class="absolute -bottom-0.5 -right-0.5 rounded-full bg-accent px-1 font-mono text-[8.5px] font-bold leading-3 text-white">
+                    <span class="absolute -bottom-0.5 -right-0.5 rounded-full bg-fg px-1 tabular-nums text-[10px] font-bold leading-[14px] text-bg">
                       {s.count! > 99 ? "99+" : s.count}
                     </span>
                   </Show>
@@ -1036,309 +920,60 @@ function ContextRail(props: {
       >
         {/* Drag handle — left edge resizes the rail; collapse lives next to it. */}
         <div
-          class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-accent/40"
+          class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-border-hi"
           onPointerDown={startDrag}
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize panel"
         />
-        <div class="absolute right-1.5 top-1.5 z-10">
-          <Tip text="Collapse panel" hint="Shrink to icons — counts stay visible">
-            <button
-              type="button"
-              onClick={toggleCollapsed}
-              aria-label="Collapse panel"
-              class="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-            >
-              <ChevronRightIcon class="h-3.5 w-3.5" />
-            </button>
-          </Tip>
-        </div>
       <RailSearch
         projectId={props.project.id}
         members={(members.latest ?? []).map((m) => ({ name: m.user.name }))}
         agents={(agents.latest ?? []).map((a) => ({ name: a.name }))}
         projects={projects.projects() ?? []}
+        onCollapse={toggleCollapsed}
       />
-      <Show when={!net.isLocal()}>
-        <RailSection id="development" label="Development">
-        <Show
-          when={(repos.latest?.length ?? 0) > 0}
-          fallback={
-            <button
-              type="button"
-              onClick={() => props.onOpenView("development")}
-              class="w-full rounded-lg border border-dashed border-border px-3 py-2.5 text-left text-[12px] text-muted transition-colors hover:border-accent hover:text-fg"
-            >
-              Link a GitHub repo →
-            </button>
-          }
-        >
-          <For each={repos.latest}>
-            {(r) => (
-              <div class="mb-1.5 flex items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 transition-colors hover:border-muted/60">
-                <button
-                  type="button"
-                  onClick={() => props.onOpenView("development")}
-                  class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                >
-                  <span class="text-fg">{markGitHub("h-4 w-4")}</span>
-                  <span class="min-w-0">
-                    <span class="block truncate text-[12.5px] font-medium">
-                      {r.full_name}
+      <Show when={withYou().length > 0}>
+        <RailSection id="yours" label="With you">
+          <ul class="-mx-2">
+            <For each={withYou()}>
+              {(t) => (
+                <li>
+                  <A href={t.href} class={railRow}>
+                    <Baton state="yours" class="mt-0.5 h-4.5 w-4.5" />
+                    <span class="min-w-0">
+                      <span class="line-clamp-2 text-base font-medium leading-snug">{t.ask}</span>
+                      <span class="block truncate text-sm text-muted">
+                        {t.who.name} {turnVerb(t)} {timeAgo(t.since)}
+                      </span>
                     </span>
-                    <span class="block font-mono text-[10.5px] text-muted">
-                      {r.default_branch}
-                    </span>
-                  </span>
-                </button>
-                <a
-                  href={r.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={`Open ${r.full_name} on GitHub`}
-                  class="shrink-0 text-muted transition-colors hover:text-fg"
-                >
-                  <ExternalLinkIcon class="h-3.5 w-3.5" />
-                </a>
-              </div>
-            )}
-          </For>
-          <button
-            type="button"
-            onClick={() => props.onOpenView("development")}
-            class="mt-0.5 text-[12px] text-accent hover:underline"
-          >
-            Branches &amp; files →
-          </button>
-        </Show>
-        </RailSection>
-      </Show>
-
-      <RailSection id="issues" label="Open issues" count={openIssues().length}>
-        <div class="flex flex-col gap-1.5">
-          <For
-            each={openIssues().slice(0, 3)}
-            fallback={
-              <p class="text-[12px] text-muted">Nothing open. Nice.</p>
-            }
-          >
-            {(i) => <MiniIssue project={props.project} issue={i} />}
-          </For>
-        </div>
-        <button
-          type="button"
-          onClick={() => props.onOpenView("issues")}
-          class="mt-1.5 text-[12px] text-accent hover:underline"
-        >
-          All issues →
-        </button>
-      </RailSection>
-
-      <Show when={(openPRs().length ?? 0) > 0 || (repos.latest?.length ?? 0) > 0}>
-        <RailSection
-          id="pulls"
-          label="Open pull requests"
-          count={openPRs().length}
-        >
-          <div class="flex flex-col gap-1.5">
-            <For
-              each={openPRs().slice(0, 3)}
-              fallback={
-                <p class="text-[12px] text-muted">No pull requests open.</p>
-              }
-            >
-              {(i) => <MiniIssue project={props.project} issue={i} />}
-            </For>
-          </div>
-          <button
-            type="button"
-            onClick={() => props.onOpenView("pulls")}
-            class="mt-1.5 text-[12px] text-accent hover:underline"
-          >
-            All pull requests →
-          </button>
-        </RailSection>
-      </Show>
-
-      <RailSection
-        id="reviews"
-        label="Reviews"
-        count={reviews.latest?.length ?? 0}
-      >
-        <div class="flex flex-col gap-1.5">
-          <For
-            each={(reviews.latest ?? []).slice(0, 3)}
-            fallback={<p class="text-[12px] text-muted">Queue is clear.</p>}
-          >
-            {(r) => (
-              <MiniReview
-                review={r}
-                onOpen={() => props.onOpenView("reviews")}
-              />
-            )}
-          </For>
-        </div>
-        <button
-          type="button"
-          onClick={() => props.onOpenView("reviews")}
-          class="mt-1.5 text-[12px] text-accent hover:underline"
-        >
-          All reviews →
-        </button>
-      </RailSection>
-
-      <Show when={!net.isLocal()}>
-        <RailSection id="journal" label="Work journal">
-          <div class="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
-            <For
-              each={(journal.latest ?? []).slice(0, 12)}
-              fallback={
-                <p class="text-[12px] text-muted">
-                  Agent milestones and handoff notes will appear here.
-                </p>
-              }
-            >
-              {(entry) => <JournalCard entry={entry} />}
-            </For>
-          </div>
-        </RailSection>
-      </Show>
-
-      <Show when={commits().length > 0 || (repos.latest?.length ?? 0) > 0}>
-        <RailSection id="commits" label="Commits">
-          <ul class="divide-y divide-border rounded-lg border border-border bg-surface">
-            <For
-              each={commits()}
-              fallback={
-                <li class="px-3 py-2 text-[12px] text-muted">
-                  {repos.state === "ready" && (repos.latest?.length ?? 0) === 0
-                    ? "Link a repo to see commits."
-                    : "No commits fetched."}
-                </li>
-              }
-            >
-              {(c) => (
-                <li class="px-3 py-2">
-                  <div class="flex items-baseline gap-2">
-                    <span class="shrink-0 font-mono text-[10.5px] font-medium text-accent">
-                      {c.sha.slice(0, 7)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openCommit(props.project.id, c.repo, c.sha)
-                      }
-                      class="min-w-0 flex-1 truncate text-left text-[12.5px] hover:underline"
-                    >
-                      {c.message}
-                    </button>
-                  </div>
-                  <div class="mt-0.5 flex items-center gap-2 text-[11px] text-muted">
-                    <span class="truncate">{c.author}</span>
-                    <span class="ml-auto shrink-0 font-mono text-[10px]">
-                      {c.repo}
-                    </span>
-                    <span class="shrink-0">{timeAgo(c.date)}</span>
-                  </div>
+                  </A>
                 </li>
               )}
             </For>
           </ul>
-          <button
-            type="button"
-            onClick={() => props.onOpenView("commits")}
-            class="mt-1.5 text-[12px] text-accent hover:underline"
-          >
-            All commits →
-          </button>
         </RailSection>
       </Show>
 
-      <RailSection id="members" label="Members" count={members.latest?.length}>
-        <div class="flex flex-col gap-1">
-          <For each={members.latest}>
-            {(m) => (
-              <button
-                type="button"
-                onClick={() => openProfile(m.user.id, "user")}
-                class={`flex items-center gap-2.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-hover ${
-                  offline(m.user.id) ? "opacity-55" : ""
-                }`}
-              >
-                <span class="relative shrink-0">
-                  <Avatar.Root class="flex h-6 w-6 items-center justify-center rounded-full bg-surface">
-                    <Avatar.Fallback class="text-[10px] font-semibold text-muted">
-                      {initials(m.user.name)}
-                    </Avatar.Fallback>
-                    <Avatar.Image
-                      src={mediaURL(m.user.avatar_url)}
-                      alt=""
-                      class="h-full w-full rounded-full object-cover"
-                    />
-                  </Avatar.Root>
-                  <Show when={isOnline(m.user.id)}>
-                    <span class="absolute -bottom-px -right-px h-2 w-2 rounded-full border border-surface bg-emerald-500" />
-                  </Show>
-                </span>
-                <span class="min-w-0 flex-1 text-[12.5px]">
-                  <span class="block truncate">
-                    {m.user.name}
-                    <Show when={m.user.id === session.user()?.id}>
-                      <span class="text-muted"> (you)</span>
-                    </Show>
-                  </span>
-                  <Show when={viewingLabel(m.user.id)}>
-                    {(label) => (
-                      <span class="block truncate text-[10.5px] leading-tight text-accent">
-                        {label()}
-                      </span>
-                    )}
-                  </Show>
-                </span>
-                <Show when={m.role !== "member"}>
-                  <span class="text-[10.5px] text-muted">{m.role}</span>
-                </Show>
-              </button>
-            )}
+      <RailSection id="issues" label="Open issues" count={openIssues().length}>
+        <div class="-mx-2">
+          <For
+            each={openIssues().slice(0, 5)}
+            fallback={<p class="px-2 text-sm text-muted">No open issues.</p>}
+          >
+            {(i) => <MiniIssue project={props.project} issue={i} />}
           </For>
         </div>
+        <Show when={openIssues().length > 5}>
+          <button type="button" onClick={() => props.onOpenView("issues")} class="link mt-1 text-sm font-semibold">
+            See all {openIssues().length}
+          </button>
+        </Show>
       </RailSection>
-
-      <Show when={(agents.latest ?? []).length > 0}>
-        <RailSection id="agents" label="Agents" count={agents.latest?.length}>
-          <div class="flex flex-col gap-1">
-            <For each={agents.latest}>
-              {(a) => (
-                <button
-                  type="button"
-                  onClick={() => openProfile(a.id, "agent")}
-                  class="flex items-center gap-2.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-hover"
-                >
-                  <Avatar.Root class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface">
-                    <Avatar.Fallback class="text-[10px] font-semibold text-muted">
-                      {initials(a.name)}
-                    </Avatar.Fallback>
-                    <Avatar.Image
-                      src={mediaURL(a.avatar_url)}
-                      alt=""
-                      class="h-full w-full rounded-full object-cover"
-                    />
-                  </Avatar.Root>
-                  <span class="min-w-0 flex-1 truncate text-[12.5px]">
-                    {a.name}
-                  </span>
-                  <span class="text-[10.5px] text-muted">agent</span>
-                </button>
-              )}
-            </For>
-          </div>
-        </RailSection>
-      </Show>
 
       <RailSection
         id="todos"
-        label="Todos"
+        label="To do"
         count={(todos.latest ?? []).filter((t) => !t.done).length}
       >
         <TodoList
@@ -1347,15 +982,112 @@ function ContextRail(props: {
           onChanged={refetchTodos}
         />
       </RailSection>
+
+      <Show when={openPRs().length > 0}>
+        <RailSection id="pulls" label="Open pull requests" count={openPRs().length}>
+          <div class="-mx-2">
+            <For each={openPRs().slice(0, 3)}>
+              {(i) => <MiniIssue project={props.project} issue={i} />}
+            </For>
+          </div>
+          <Show when={openPRs().length > 3}>
+            <button type="button" onClick={() => props.onOpenView("pulls")} class="link mt-1 text-sm font-semibold">
+              See all {openPRs().length}
+            </button>
+          </Show>
+        </RailSection>
+      </Show>
+
+      <RailSection id="members" label="People and agents">
+        <div class="-mx-2">
+          <For each={members.latest}>
+            {(m) => (
+              <button
+                type="button"
+                onClick={() => openProfile(m.user.id, "user")}
+                class={`${railRow} !items-center ${offline(m.user.id) ? "opacity-60" : ""}`}
+              >
+                <span class="relative shrink-0">
+                  <Face name={m.user.name} avatar={m.user.avatar_url} size={26} />
+                  <Show when={isOnline(m.user.id)}>
+                    <span class="absolute -bottom-px -right-px h-2.5 w-2.5 rounded-full border-2 border-bg bg-good">
+                      <span class="sr-only">online</span>
+                    </span>
+                  </Show>
+                </span>
+                <span class="min-w-0 flex-1 text-base">
+                  <span class="block truncate font-medium">
+                    {m.user.id === session.user()?.id ? `${m.user.name} (you)` : m.user.name}
+                  </span>
+                  <Show when={viewingLabel(m.user.id)}>
+                    {(label) => <span class="block truncate text-xs text-muted">{label()}</span>}
+                  </Show>
+                </span>
+                <Show when={m.role !== "member"}>
+                  <span class="text-sm text-muted">{m.role}</span>
+                </Show>
+              </button>
+            )}
+          </For>
+          <For each={agents.latest}>
+            {(a) => {
+              const waiting = () => turn().some((t) => t.who.agent && t.who.name === a.name);
+              return (
+                <button type="button" onClick={() => openProfile(a.id, "agent")} class={`${railRow} !items-center`}>
+                  <Face name={a.name} agent avatar={a.avatar_url} size={26} waiting={waiting()} />
+                  <span class="min-w-0 flex-1 truncate text-base font-medium">{a.name}</span>
+                  <Show when={waiting()}>
+                    <span class="text-sm text-muted">waiting on you</span>
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </RailSection>
+
+      <Show when={!net.isLocal() && (journal.latest ?? []).length > 0}>
+        <RailSection id="journal" label="Work journal">
+          <ul class="flex flex-col gap-3">
+            <For each={(journal.latest ?? []).slice(0, 8)}>
+              {(entry) => <JournalCard entry={entry} />}
+            </For>
+          </ul>
+        </RailSection>
+      </Show>
+
+      <Show when={commits().length > 0}>
+        <RailSection id="commits" label="Latest commits">
+          <ul class="-mx-2">
+            <For each={commits()}>
+              {(c) => (
+                <li>
+                  <button type="button" onClick={() => openCommit(props.project.id, c.repo, c.sha)} class={railRow}>
+                    <CommitIcon class="mt-0.5 h-4 w-4 shrink-0 text-faint" />
+                    <span class="min-w-0">
+                      <span class="line-clamp-2 text-sm font-medium leading-snug">{c.message}</span>
+                      <span class="block truncate text-xs text-muted">
+                        <span class="font-mono">{c.sha.slice(0, 7)}</span> by {c.author} {timeAgo(c.date)}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+          <button type="button" onClick={() => props.onOpenView("commits")} class="link mt-1 text-sm font-semibold">
+            See all commits
+          </button>
+        </RailSection>
+      </Show>
       </aside>
     </Show>
   );
 }
 
-// ViewSheet hosts the heavyweight surfaces (board, full issue list, reviews,
-// GitHub, webhooks) as a right-side sheet over the chat - the chat stays the
-// page's spine; nothing navigates away.
-function ViewSheet(props: {
+// A project view covers the chat instead of replacing it: the conversation
+// stays mounted underneath with its scroll position and draft.
+function ViewPane(props: {
   view: View;
   project: Project;
   onClose: () => void;
@@ -1364,77 +1096,88 @@ function ViewSheet(props: {
 }) {
   createEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") props.onClose();
+      const el = e.target as HTMLElement | null;
+      if (e.key !== "Escape" || el?.closest("input, textarea, select, [role=dialog], [role=listbox]")) return;
+      if (document.querySelector("[role=dialog][data-state=open]")) return;
+      props.onClose();
     };
     window.addEventListener("keydown", onKey);
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
 
   const label = () => VIEWS.find((v) => v.id === props.view)?.label ?? "";
+  const code = () => props.view === "development" || props.view === "commits";
 
   return (
-    <div class="fixed inset-0 z-40 flex justify-end">
-      <button
-        type="button"
-        aria-label="Close panel"
-        class="absolute inset-0 bg-black/30"
-        onClick={props.onClose}
-      />
-      <div
-        role="dialog"
-        aria-label={label()}
-        class="relative z-10 flex h-full w-full flex-col border-l border-border bg-bg shadow-2xl sm:w-[min(760px,92vw)]"
-      >
-        <div class="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
-          <h2 class="text-[13.5px] font-semibold">{label()}</h2>
-          <span class="font-mono text-[11px] text-muted">
-            {props.project.key}
-          </span>
-          <button
-            type="button"
-            onClick={props.onClose}
-            aria-label="Close"
-            class="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <XIcon class="h-4 w-4" />
-          </button>
+    <section
+      aria-label={label()}
+      class="absolute inset-0 z-20 flex flex-col bg-bg sm:pr-6"
+    >
+      <Show when={code()}>
+        <div class="px-4 pt-4 sm:px-6">
+          <Segmented
+            label="Code views"
+            value={props.view as "development" | "commits"}
+            onChange={(v) => props.onOpenView(v)}
+            options={[
+              { value: "development", label: "Repository" },
+              { value: "commits", label: "Commits" },
+            ]}
+          />
         </div>
-        <div class="flex min-h-0 flex-1 flex-col">
-          <Show when={props.view === "issues"}>
-            <IssueList project={props.project} />
-          </Show>
-          <Show when={props.view === "pulls"}>
-            <PullRequestList projectId={props.project.id} />
-          </Show>
-          <Show when={props.view === "reviews"}>
-            <Reviews project={props.project} />
-          </Show>
-          <Show when={props.view === "development"}>
-            <DevelopmentPanel
-              projectId={props.project.id}
-              workspaceId={props.project.workspace_id}
-            />
-          </Show>
-          <Show when={props.view === "commits"}>
-            <GitLog projectId={props.project.id} />
-          </Show>
-          <Show when={props.view === "settings"}>
-            <div class="min-h-0 flex-1 overflow-y-auto">
-              <div class="mx-auto w-full max-w-2xl px-6 py-6">
+      </Show>
+      <Switch>
+        <Match when={props.view === "issues"}>
+          <IssueList project={props.project} />
+        </Match>
+        <Match when={props.view === "pulls"}>
+          <PullRequestList projectId={props.project.id} />
+        </Match>
+        <Match when={props.view === "reviews"}>
+          <Reviews project={props.project} />
+        </Match>
+        <Match when={props.view === "development"}>
+          <DevelopmentPanel
+            projectId={props.project.id}
+            workspaceId={props.project.workspace_id}
+          />
+        </Match>
+        <Match when={props.view === "commits"}>
+          <GitLog projectId={props.project.id} />
+        </Match>
+        <Match when={props.view === "settings"}>
+          <div class="min-h-0 flex-1 overflow-y-auto">
+            <div class="mx-auto w-full max-w-[1000px] px-4 py-7 sm:px-8">
+              <SettingsSection title="Project" note="Its name, colour and picture show wherever the project does.">
                 <ProjectDetailsSection project={props.project} />
                 <ProjectIconSection project={props.project} />
-                <ProjectConfigSections
-                  project={props.project}
-                  onSaved={props.onProjectSaved}
-                />
+              </SettingsSection>
+              <ProjectConfigSections project={props.project} onSaved={props.onProjectSaved} />
+              <SettingsSection title="Repositories" note="Linked repositories fill the Issues, Pull requests and Code tabs.">
                 <ProjectRepoSection project={props.project} />
-                <WebhooksSection projectId={props.project.id} />
-              </div>
+              </SettingsSection>
+              <WebhooksSection projectId={props.project.id} />
+              <ChannelIdSection projectId={props.project.id} />
             </div>
-          </Show>
-        </div>
-      </div>
-    </div>
+          </div>
+        </Match>
+      </Switch>
+    </section>
+  );
+}
+
+// The project chat's own conversation id: what an agent's harness needs to
+// post here directly.
+function ChannelIdSection(props: { projectId: string }) {
+  const [conv] = createResource(() => props.projectId, (id) => api.projectConversation(id));
+  return (
+    <Show when={conv()}>
+      {(c) => (
+        <SettingsSection title="Chat ID" note="For an agent that should post in this project's chat.">
+          <CopyValue label="Chat ID" value={c().id} />
+        </SettingsSection>
+      )}
+    </Show>
   );
 }
 
@@ -1445,7 +1188,7 @@ function ProjectDetailsSection(props: { project: Project }) {
   const [error, setError] = createSignal<string | null>(null);
   const [saved, setSaved] = createSignal(false);
   const [pending, setPending] = createSignal(false);
-  const [color, setColor] = createSignal(props.project.color || "#06b6d4");
+  const [color, setColor] = createSignal(props.project.color || "#2563eb");
 
   async function onSubmit(e: SubmitEvent) {
     e.preventDefault();
@@ -1470,49 +1213,32 @@ function ProjectDetailsSection(props: { project: Project }) {
   }
 
   return (
-    <div class="mb-6">
-      <h3 class="mb-2 text-[13px] font-semibold">Project</h3>
-      <form onSubmit={onSubmit} class="flex flex-col gap-3">
-        <div class="flex items-center gap-3">
-          <label class="w-20 text-[12px] text-muted" for="pd-name">
-            Name
-          </label>
-          <input
-            id="pd-name"
-            name="name"
-            required
-            maxlength={80}
-            value={props.project.name}
-            class={`${inputClass} max-w-xs`}
-          />
-          <input type="hidden" name="color" value={color()} />
-          <ColorField
-            value={color()}
-            onPick={setColor}
-            label="Project color"
-          />
+    <form onSubmit={onSubmit} class="flex flex-col gap-4">
+      <div class="flex items-end gap-3">
+        <div class="max-w-sm flex-1">
+          <Field label="Name">
+            <input name="name" required maxlength={80} value={props.project.name} class={inputClass} />
+          </Field>
         </div>
-        <div class="flex items-start gap-3">
-          <label class="w-20 pt-2 text-[12px] text-muted" for="pd-desc">
-            Description
-          </label>
-          <textarea
-            id="pd-desc"
-            name="description"
-            rows={2}
-            value={props.project.description}
-            class={`${inputClass} flex-1 resize-none`}
-          />
-        </div>
-        <div class="flex items-center gap-2 pl-[92px]">
-          <SubmitButton pending={pending()}>Save</SubmitButton>
-          <Show when={saved()}>
-            <span class="text-[12px] text-accent-ink">Saved</span>
-          </Show>
-        </div>
-      </form>
-      <FormError message={error()} />
-    </div>
+        <input type="hidden" name="color" value={color()} />
+        <ColorField value={color()} onPick={setColor} label="Project colour" />
+      </div>
+      <Field label="Description">
+        <textarea
+          name="description"
+          rows={2}
+          value={props.project.description}
+          class={`${inputClass} resize-none`}
+        />
+      </Field>
+      <div class="flex items-center gap-3">
+        <SubmitButton pending={pending()}>{pending() ? "Saving" : "Save"}</SubmitButton>
+        <Show when={saved()}>
+          <span class="text-base text-good" role="status">Saved</span>
+        </Show>
+        <FormError message={error()} />
+      </div>
+    </form>
   );
 }
 
@@ -1543,14 +1269,17 @@ function ProjectRepoSection(props: { project: Project }) {
     (available.latest ?? []).filter(
       (a) =>
         !(repos() ?? []).some(
-          (r) => r.owner === a.owner && r.name === a.name,
+          (r) =>
+            (r.provider ?? "github") === (a.provider ?? "github") &&
+            r.owner === a.owner &&
+            r.name === a.name,
         ),
     );
 
   async function link(e: SubmitEvent) {
     e.preventDefault();
     const repo = linkable().find(
-      (r) => `${r.owner}/${r.name}` === picked(),
+      (r) => `${r.provider ?? "github"}:${r.full_name}` === picked(),
     );
     if (!repo) return;
     setPending(true);
@@ -1558,6 +1287,7 @@ function ProjectRepoSection(props: { project: Project }) {
     try {
       await api.linkRepo(props.project.id, {
         installation_id: repo.installation_id,
+        provider: repo.provider,
         owner: repo.owner,
         name: repo.name,
         default_branch: repo.default_branch,
@@ -1590,32 +1320,35 @@ function ProjectRepoSection(props: { project: Project }) {
   }
 
   return (
-    <div class="mb-6">
-      <h3 class="mb-2 text-[13px] font-semibold">GitHub</h3>
-      <For each={repos() ?? []}>
-        {(r) => (
-          <div class="mb-1.5 flex items-center gap-2 text-[12.5px]">
-            <span class="min-w-0 flex-1 truncate font-mono text-muted">
-              {r.owner}/{r.name}
-            </span>
-            <button
-              type="button"
-              onClick={() => void unlink(r.id)}
-              class="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-muted hover:bg-hover hover:text-fg"
-            >
-              unlink
-            </button>
-          </div>
-        )}
-      </For>
+    <>
+      <Show when={(repos() ?? []).length > 0}>
+        <SettingsCard>
+          <For each={repos()}>
+            {(r) => (
+              <SettingRow
+                title={
+                  <span class="flex items-center gap-2 break-all">
+                    <ProviderMark provider={r.provider} class="h-4 w-4 shrink-0 text-muted" />
+                    {r.owner}/{r.name}
+                  </span>
+                }
+              >
+                <button type="button" onClick={() => void unlink(r.id)} class={secondaryButtonClass}>
+                  Unlink
+                </button>
+              </SettingRow>
+            )}
+          </For>
+        </SettingsCard>
+      </Show>
       <Show
         when={linkable().length > 0}
         fallback={
           <Show when={(repos() ?? []).length === 0}>
-            <p class="text-[12px] text-muted">
-              {(available.latest?.length ?? 0) === 0
-                ? "Install the GitHub App on a repository first (Settings → GitHub App)."
-                : "No unlinked repositories available."}
+            <p class="text-md text-muted">
+              No repository linked.{" "}
+              <A href="/app/settings" class="link font-semibold">Connect a git provider</A>{" "}
+              and choose which repositories Relay may read.
             </p>
           </Show>
         }
@@ -1625,7 +1358,7 @@ function ProjectRepoSection(props: { project: Project }) {
             <RepoPicker
               repos={linkable()}
               value={picked()}
-              onPick={(r) => setPicked(r?.full_name ?? "")}
+              onPick={(r) => setPicked(r ? `${r.provider ?? "github"}:${r.full_name}` : "")}
             />
           </div>
           <SubmitButton pending={pending()} disabled={!picked()}>
@@ -1634,33 +1367,16 @@ function ProjectRepoSection(props: { project: Project }) {
         </form>
       </Show>
       <FormError message={error()} />
-    </div>
+    </>
   );
 }
 
-// Project icon: upload an image, adopt the linked repo's GitHub owner avatar,
-// or download the current one. Changes propagate to the rail via the store.
+// Upload an image, paste a link, or adopt the linked repo's GitHub owner
+// avatar. Changes propagate to the rail via the store.
 function ProjectIconSection(props: { project: Project }) {
   const projects = useProjects();
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal(false);
-
-  async function onFile(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const f = input.files?.[0];
-    input.value = "";
-    if (!f) return;
-    setPending(true);
-    setError(null);
-    try {
-      await api.uploadProjectIcon(props.project.id, f);
-      await projects.refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed");
-    } finally {
-      setPending(false);
-    }
-  }
 
   async function adoptGithub() {
     setPending(true);
@@ -1671,10 +1387,8 @@ function ProjectIconSection(props: { project: Project }) {
     } catch (err) {
       setError(
         err instanceof ApiClientError && err.status === 400
-          ? "Link a GitHub repository first"
-          : err instanceof Error
-            ? err.message
-            : "Could not fetch the GitHub avatar",
+          ? "Link a GitHub repository first."
+          : "GitHub did not send its picture. Try again.",
       );
     } finally {
       setPending(false);
@@ -1682,81 +1396,33 @@ function ProjectIconSection(props: { project: Project }) {
   }
 
   return (
-    <div class="mb-6">
-      <h3 class="mb-2 text-[13px] font-semibold">Project icon</h3>
-      <div class="flex items-center gap-3">
-        <Show
-          when={props.project.icon_url}
-          fallback={
-            <span class="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface text-[13px] font-medium text-muted">
-              {initials(props.project.name)}
-            </span>
+    <div>
+      <SettingsCard>
+        <PictureRow
+          title="Picture"
+          note="Used instead of the first letter"
+          tile={<ProjectTile project={props.project} size={44} />}
+          url={props.project.icon_url}
+          file="project-icon"
+          canEdit
+          onFile={async (f) => {
+            await api.uploadProjectIcon(props.project.id, f);
+            await projects.refresh();
+          }}
+          onUrl={
+            net.isLocal()
+              ? undefined
+              : async (u) => {
+                  await api.uploadImageURL(`/api/projects/${props.project.id}/icon`, u);
+                  await projects.refresh();
+                }
           }
         >
-          {(url) => (
-            <img
-              src={mediaURL(url())}
-              alt=""
-              class="h-10 w-10 rounded-lg border border-border object-cover"
-            />
-          )}
-        </Show>
-        <p class="min-w-0 flex-1 text-[12px] text-muted">
-          Shown in the rail and header instead of the project key.
-        </p>
-        <Show when={props.project.icon_url}>
-          {(url) => (
-            <a
-              href={url().startsWith("blob:") ? url() : mediaURL(`${url()}?download=1`)}
-              download="project-icon"
-              title="Download icon"
-              aria-label="Download project icon"
-              class="rounded-md border border-border bg-surface p-1.5 text-muted hover:bg-hover hover:text-fg"
-            >
-              <DownloadIcon class="h-3.5 w-3.5" />
-            </a>
-          )}
-        </Show>
-        <label
-          class={`relative cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1 text-[12px] hover:bg-hover ${pending() ? "pointer-events-none opacity-60" : ""}`}
-        >
-          <input
-            type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon"
-            class="sr-only"
-            onChange={onFile}
-          />
-          Upload
-        </label>
-        <button
-          type="button"
-          disabled={pending()}
-          onClick={() => void adoptGithub()}
-          class="rounded-md border border-border bg-surface px-2.5 py-1 text-[12px] hover:bg-hover disabled:opacity-60"
-          title="Use the linked repository's GitHub owner avatar"
-        >
-          Use GitHub icon
-        </button>
-      </div>
-      <Show when={!net.isLocal()}>
-        <div class="mt-2 max-w-sm">
-          <ImageURLField
-            onSubmit={async (u) => {
-              setPending(true);
-              setError(null);
-              try {
-                await api.uploadImageURL(
-                  `/api/projects/${props.project.id}/icon`,
-                  u,
-                );
-                await projects.refresh();
-              } finally {
-                setPending(false);
-              }
-            }}
-          />
-        </div>
-      </Show>
+          <button type="button" disabled={pending()} onClick={() => void adoptGithub()} class={secondaryButtonClass}>
+            From GitHub
+          </button>
+        </PictureRow>
+      </SettingsCard>
       <FormError message={error()} />
     </div>
   );
@@ -1812,7 +1478,6 @@ export default function ProjectPage() {
     (id) => api.projectOverview(id),
   );
 
-  const [channelCopied, setChannelCopied] = createSignal(false);
   const [projectConv] = createResource(
     () => params.projectId,
     (id) => api.projectConversation(id),
@@ -1846,178 +1511,54 @@ export default function ProjectPage() {
     }
   });
 
-  // The project's own conversation id is the channel id agents address —
-  // copy it so the user can paste it straight into an agent's harness.
-  async function copyChannelId() {
-    const conv = projectConv() ?? (await api.projectConversation(params.projectId));
-    if (await copyText(conv.id)) {
-      setChannelCopied(true);
-      setTimeout(() => setChannelCopied(false), 1500);
-    }
-  }
-
   const project = (): Project | undefined =>
     overview()?.project ??
     projects.projects()?.find((p) => p.id === params.projectId);
 
   return (
-    <div class="flex h-full min-h-0">
-      <div class="flex min-w-0 flex-1 flex-col">
-        <header class="flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 sm:gap-3 sm:px-4">
-          <Show
-            when={project()}
-            fallback={
-              <Show
-                when={overview.state === "errored"}
-                fallback={<Spinner class="h-4 w-4" />}
-              >
-                <button
-                  type="button"
-                  class="text-[13px] text-muted hover:text-fg"
-                  onClick={() => navigate("/app")}
-                >
-                  Project not found — back home
-                </button>
-              </Show>
-            }
-          >
+    <Show
+      when={project() || overview.state !== "errored"}
+      fallback={
+        <div class="grid h-full place-content-center justify-items-center gap-3 p-6 text-center">
+          <h1 class="text-xl font-semibold">This project is not here</h1>
+          <p class="max-w-[44ch] text-md text-muted">It was deleted, or you are not a member of its workspace.</p>
+          <A href="/app/projects" class="link text-md font-semibold">See your projects</A>
+        </div>
+      }
+    >
+      <div class="flex h-full min-h-0 flex-col">
+        <ProjectHead projectId={params.projectId} project={project()} at={view() ?? "chat"} />
+        <div class="relative flex min-h-0 flex-1">
+          <div class="flex min-w-0 flex-1" inert={view() !== undefined}>
+            <Conversation projectId={params.projectId} />
+            <Show when={project()} keyed>
+              {(p) => (
+                <div class="hidden lg:block">
+                  <ContextRail
+                    project={p}
+                    mainConversationId={projectConv()?.id}
+                    onOpenView={openView}
+                  />
+                </div>
+              )}
+            </Show>
+          </div>
+          <Show when={view() !== undefined && project()}>
             {(p) => (
-              <>
-                <span
-                  class="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ "background-color": p().color ?? "var(--accent)" }}
-                />
-                <Show when={p().icon_url}>
-                  {(url) => (
-                    <img
-                      src={mediaURL(url())}
-                      alt=""
-                      class="h-5.5 w-5.5 shrink-0 rounded-md object-cover"
-                    />
-                  )}
-                </Show>
-                <h1 class="min-w-0 truncate text-[14.5px] font-semibold tracking-tight">
-                  {p().name}
-                </h1>
-                <Show when={p().description}>
-                  <span class="hidden truncate text-[12.5px] text-muted md:inline">
-                    {p().description}
-                  </span>
-                </Show>
-              </>
+              <ViewPane
+                view={view()!}
+                project={p()}
+                onClose={() => openView(undefined)}
+                onProjectSaved={() => {
+                  refetchOverview();
+                  projects.refresh();
+                }}
+                onOpenView={openView}
+              />
             )}
           </Show>
-          <div class="ml-auto flex shrink-0 items-center gap-0.5 overflow-x-auto sm:gap-1">
-            <HeadButton
-              title="Board"
-              hint="Kanban of this project's issues — opens a full-page view."
-              onClick={() => navigate(`/app/p/${params.projectId}/board`)}
-            >
-              <BoardIcon class="h-4 w-4" />
-            </HeadButton>
-            <HeadButton
-              title="Issues"
-              hint="Local Relay issues plus mirrored GitHub issues. Pull requests sit under their own icon."
-              active={view() === "issues"}
-              onClick={() =>
-                openView(view() === "issues" ? undefined : "issues")
-              }
-            >
-              <IssueIcon class="h-4 w-4" />
-            </HeadButton>
-            <Show when={!net.isLocal()}>
-              <HeadButton
-                title="Pull requests"
-                hint="PRs mirrored from the linked GitHub repository — open and closed."
-                active={view() === "pulls"}
-                onClick={() =>
-                  openView(view() === "pulls" ? undefined : "pulls")
-                }
-              >
-                <GitPullRequestIcon class="h-4 w-4" />
-              </HeadButton>
-              <HeadButton
-                title="Commits"
-                hint="Recent commits on the linked repository's default branch."
-                active={view() === "commits"}
-                onClick={() =>
-                  openView(view() === "commits" ? undefined : "commits")
-                }
-              >
-                <GitBranchIcon class="h-4 w-4" />
-              </HeadButton>
-            </Show>
-            <HeadButton
-              title="Ideas"
-              hint="Brainstorm boards — sketches and mindmaps that convert into issues."
-              onClick={() => navigate(`/app/ideas?project=${params.projectId}`)}
-            >
-              <BulbIcon class="h-4 w-4" />
-            </HeadButton>
-            <HeadButton
-              title="Reviews"
-              hint="Agent work waiting for your approval — the review queue."
-              active={view() === "reviews"}
-              onClick={() =>
-                openView(view() === "reviews" ? undefined : "reviews")
-              }
-            >
-              <ReviewIcon class="h-4 w-4" />
-            </HeadButton>
-            <HeadButton
-              title="Project settings"
-              hint="Issue lanes, linked folder, brief policy, repositories and webhooks."
-              active={view() === "settings"}
-              onClick={() =>
-                openView(view() === "settings" ? undefined : "settings")
-              }
-            >
-              <SettingsIcon class="h-4 w-4" />
-            </HeadButton>
-            <HeadButton
-              title={channelCopied() ? "Channel ID copied" : "Copy channel ID"}
-              hint="Copies this channel's conversation id — paste it to an agent's harness to address this channel directly."
-              onClick={() => void copyChannelId()}
-            >
-              <Show
-                when={channelCopied()}
-                fallback={<HashIcon class="h-4 w-4" />}
-              >
-                <CheckIcon class="h-4 w-4" />
-              </Show>
-            </HeadButton>
-          </div>
-        </header>
-
-        <Conversation projectId={params.projectId} />
+        </div>
       </div>
-
-      <Show when={project()} keyed>
-        {(p) => (
-          <div class="hidden lg:block">
-            <ContextRail
-              project={p}
-              mainConversationId={projectConv()?.id}
-              onOpenView={openView}
-            />
-          </div>
-        )}
-      </Show>
-
-      <Show when={view() !== undefined && project()} keyed>
-        {(p) => (
-          <ViewSheet
-            view={view()!}
-            project={p}
-            onClose={() => openView(undefined)}
-            onProjectSaved={() => {
-              refetchOverview();
-              projects.refresh();
-            }}
-            onOpenView={openView}
-          />
-        )}
-      </Show>
-    </div>
+    </Show>
   );
 }

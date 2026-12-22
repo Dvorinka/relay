@@ -12,3 +12,11 @@ CVE-2026-85393
 # config, not user input. No fixed release exists as of 2026-10-03
 # (3.0.3 is latest). Revisit: 2026-12-01 or on first braces release.
 CVE-2026-93687
+
+# plist@3.1.1 (CVE-2026-124078) — HIGH, pulled transitively as a build-time
+# dep via expo-share-intent → @expo/config-plugins → xcode → simple-plist →
+# plist (apps/mobile). xcode only matters for iOS code signing; the Android
+# release APK ships none of it, and no fixed release was out when this was
+# reviewed. simple-plist@1.3.1 / plist@3.1.1 are latest. Revisit on first
+# simple-plist release with plist >= 5.0.1.
+CVE-2026-124078

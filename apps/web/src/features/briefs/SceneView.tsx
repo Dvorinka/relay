@@ -48,7 +48,7 @@ function bounds(els: El[]) {
 }
 
 function stroke(e: El) {
-  return e.strokeColor || "#06b6d4";
+  return e.strokeColor || "currentColor";
 }
 function fill(e: El) {
   return e.backgroundColor && e.backgroundColor !== "transparent"
@@ -72,7 +72,7 @@ function ShapeLabel(props: {
   const color = () => {
     const bg = props.e.backgroundColor;
     const m = /^#([0-9a-f]{6})$/i.exec(bg ?? "");
-    if (!m) return "#1e293b";
+    if (!m) return "currentColor";
     const n = parseInt(m[1]!, 16);
     const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
     return lum < 0.45 ? "#f8fafc" : "#1e293b";
@@ -86,7 +86,7 @@ function ShapeLabel(props: {
         dominant-baseline="central"
         font-size={`${props.size}px`}
         fill={color()}
-        style={{ "font-family": "ui-sans-serif, system-ui, sans-serif" }}
+        class="font-sans"
       >
         <For each={lines()}>
           {(line, i) => (
@@ -100,7 +100,7 @@ function ShapeLabel(props: {
   );
 }
 
-export function SceneView(props: { scene: Record<string, unknown> }) {
+export function SceneView(props: { scene: Record<string, unknown>; bare?: boolean }) {
   const els = createMemo(() => elements(props.scene));
   const vb = createMemo(() => bounds(els()));
   const scale = createMemo(() => Math.max(vb().w / 800, 0.5));
@@ -108,12 +108,12 @@ export function SceneView(props: { scene: Record<string, unknown> }) {
   const sw = (e: El) => (e.strokeWidth ?? 2) * scale();
 
   return (
-    <div class="overflow-hidden rounded-lg border border-border bg-white dark:bg-zinc-950">
+    <div class={props.bare ? "" : "overflow-hidden rounded-lg border border-border bg-surface"}>
       <Show
         when={els().length > 0}
         fallback={
-          <p class="p-6 text-center text-[12px] text-muted">
-            Empty scene — the brief carries no diagram yet.
+          <p class="p-6 text-center text-sm text-muted">
+            Nothing drawn yet.
           </p>
         }
       >
@@ -121,7 +121,7 @@ export function SceneView(props: { scene: Record<string, unknown> }) {
           viewBox={`${vb().x} ${vb().y} ${vb().w} ${vb().h}`}
           class="block h-auto w-full"
           role="img"
-          aria-label="Brief diagram"
+          aria-label="Drawing"
         >
           <defs>
             <marker
@@ -147,7 +147,7 @@ export function SceneView(props: { scene: Record<string, unknown> }) {
                     y={y + fontSize()}
                     font-size={`${fontSize()}px`}
                     fill={stroke(e)}
-                    style={{ "font-family": "ui-sans-serif, system-ui, sans-serif" }}
+                    class="font-sans"
                   >
                     {e.text}
                   </text>

@@ -209,6 +209,7 @@ func (q *Queries) ListMyOpenIssues(ctx context.Context, userID pgtype.UUID) ([]L
 
 const listMyRecentMessages = `-- name: ListMyRecentMessages :many
 select m.id, m.conversation_id, m.body, m.created_at,
+       coalesce(m.author_user_id, m.author_agent_id) as author_id,
        case when m.deleted_at is null
             then coalesce(u.name, a.name, nullif(m.author_name_snapshot, ''), '')
             else 'Deleted' end as author_name,
@@ -232,6 +233,7 @@ type ListMyRecentMessagesRow struct {
 	ConversationID   pgtype.UUID        `json:"conversation_id"`
 	Body             string             `json:"body"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	AuthorID         pgtype.UUID        `json:"author_id"`
 	AuthorName       string             `json:"author_name"`
 	AuthorKind       string             `json:"author_kind"`
 	ProjectID        pgtype.UUID        `json:"project_id"`
@@ -255,6 +257,7 @@ func (q *Queries) ListMyRecentMessages(ctx context.Context, userID pgtype.UUID) 
 			&i.ConversationID,
 			&i.Body,
 			&i.CreatedAt,
+			&i.AuthorID,
 			&i.AuthorName,
 			&i.AuthorKind,
 			&i.ProjectID,

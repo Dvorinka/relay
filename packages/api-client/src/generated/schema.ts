@@ -1529,6 +1529,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status of configured non-GitHub git providers (GitLab, Bitbucket) */
+        get: operations["listGitProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/providers/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save or update encrypted GitLab or Bitbucket credentials */
+        put: operations["saveGitProvider"];
+        post?: never;
+        /** Remove stored GitLab or Bitbucket credentials */
+        delete: operations["deleteGitProvider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/providers/{provider}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test GitLab or Bitbucket connectivity with saved or supplied credentials */
+        post: operations["testGitProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/github/repos": {
         parameters: {
             query?: never;
@@ -1536,7 +1588,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Repositories reachable via the workspace's installations */
+        /** Repositories reachable via configured git providers */
         get: operations["listAvailableRepos"];
         put?: never;
         post?: never;
@@ -2717,6 +2769,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Agent questions (request_input) still waiting on the caller, longest wait first
+         * @description A question leaves the list when the caller posts in its conversation (a direct reply settles only that question) or the agent calls resolve_input.
+         */
+        get: operations["myQuestions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{userId}/profile": {
         parameters: {
             query?: never;
@@ -2929,9 +3001,58 @@ export interface components {
             project_key: string;
             project_name: string;
             author: {
+                /** Format: uuid */
+                id?: string;
                 name: string;
                 /** @enum {string} */
                 kind: "user" | "agent";
+            };
+        };
+        /** @enum {string} */
+        GitProvider: "github" | "gitlab" | "bitbucket";
+        GitProviderSetting: {
+            /** @enum {string} */
+            provider: "gitlab" | "bitbucket";
+            configured: boolean;
+            enabled: boolean;
+            /** @enum {string} */
+            source: "db" | "env" | "none";
+            base_url: string;
+            has_token: boolean;
+        };
+        GitProviderUpdateRequest: {
+            base_url?: string;
+            token?: string;
+            enabled?: boolean;
+            clear_token?: boolean;
+        };
+        OpenQuestion: {
+            /** Format: uuid */
+            id: string;
+            body: string;
+            options: string[];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            conversation_id: string;
+            conversation_kind: string;
+            /** Format: uuid */
+            parent_message_id?: string;
+            /** Format: uuid */
+            parent_conversation_id?: string;
+            /** Format: uuid */
+            issue_id?: string;
+            agent: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                avatar_url: string | null;
+            };
+            context?: {
+                author: string;
+                body: string;
             };
         };
         Idea: {
@@ -6356,6 +6477,8 @@ export interface operations {
                     priority?: components["schemas"]["IssuePriority"];
                     /** Format: uuid */
                     assignee_id?: string | null;
+                    /** Format: uuid */
+                    agent_id?: string | null;
                     label_ids?: string[];
                 };
             };
@@ -7097,9 +7220,125 @@ export interface operations {
             };
         };
     };
-    listAvailableRepos: {
+    listGitProviders: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider settings without secret tokens */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        providers: components["schemas"]["GitProviderSetting"][];
+                    };
+                };
+            };
+        };
+    };
+    saveGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: "gitlab" | "bitbucket";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitProviderUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated provider setting */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        provider: components["schemas"]["GitProviderSetting"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    deleteGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: "gitlab" | "bitbucket";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    testGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: "gitlab" | "bitbucket";
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    base_url?: string;
+                    token?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Connection succeeded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        repos: number;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAvailableRepos: {
+        parameters: {
+            query?: {
+                provider?: "all" | "github" | "gitlab" | "bitbucket";
+            };
             header?: never;
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
@@ -7151,6 +7390,7 @@ export interface operations {
                 "application/json": {
                     /** Format: int64 */
                     installation_id: number;
+                    provider?: components["schemas"]["GitProvider"];
                     owner: string;
                     name: string;
                     default_branch?: string;
@@ -9736,6 +9976,28 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    myQuestions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Open questions with their ready-made answers and the message each was asked about */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        questions: components["schemas"]["OpenQuestion"][];
+                    };
+                };
             };
         };
     };

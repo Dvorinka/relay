@@ -6,16 +6,22 @@ import type { Reminder } from "@relay/api-client";
 import { api } from "../lib/api";
 import { subscribe } from "../lib/events";
 import { timeAgo, timeUntil } from "../lib/time";
-import { savedItems, seedSaved } from "../stores/saved";
-import { BookmarkIcon, ClockIcon, TrashIcon } from "../components/icons";
+import { net } from "../lib/net";
+import { messagePreview } from "../lib/text";
+import { useProjects } from "../stores/projects";
+import { savedItems, seedSaved, toggleSaved } from "../stores/saved";
+import { Face, ProjectTile } from "../components/glyphs";
+import { ClockIcon } from "../components/icons";
+import { Empty, listClass, PageHead, pageClass, Spinner } from "../components/ui";
 
 function fireLabel(r: Reminder): string {
-  if (r.fired_at) return `fired ${timeAgo(r.fired_at)}`;
-  return timeUntil(r.fire_at);
+  if (r.fired_at) return `Reminded you ${timeAgo(r.fired_at)}`;
+  return `Reminds you ${timeUntil(r.fire_at)}`;
 }
 
 export default function Saved(): JSX.Element {
   seedSaved();
+  const projects = useProjects();
   const [reminders, { refetch }] = createResource(async () => {
     try {
       return (await api.listReminders()).reminders;
@@ -43,98 +49,102 @@ export default function Saved(): JSX.Element {
     refetch();
   }
 
+  const nothing = () =>
+    savedItems() !== null && savedItems()!.length === 0 && (reminders() ?? []).length === 0;
+
   return (
-    <div class="mx-auto w-full max-w-3xl px-4 py-6">
-      <h1 class="mb-4 text-[15px] font-semibold">Saved</h1>
+    <div class={pageClass}>
+      <PageHead title="Saved" note="Messages you kept for later, and the ones you asked to be reminded about." />
 
-      <Show when={pending().length + fired().length > 0}>
-        <section class="mb-6">
-          <h2 class="mb-2 text-[12px] font-semibold uppercase tracking-wider text-muted">
-            Reminders
-          </h2>
-          <ul class="divide-y divide-border overflow-hidden rounded-md border border-border">
-            <For each={[...pending(), ...fired()]}>
-              {(r) => (
-                <li class="group relative flex items-start gap-3 px-4 py-2.5 transition-colors hover:bg-hover">
-                  <ClockIcon class="mt-1 h-4 w-4 shrink-0 text-faint" />
-                  <A
-                    href={`/app/p/${r.project_id}?msg=${r.message_id}`}
-                    class="min-w-0 flex-1"
-                  >
-                    <div class="flex items-baseline gap-2">
-                      <span class="truncate text-[13px] font-medium">
-                        {r.author_name}
-                      </span>
-                      <span
-                        class={`text-[11px] ${r.fired_at ? "text-faint" : "text-accent"}`}
-                      >
-                        {fireLabel(r)}
-                      </span>
-                    </div>
-                    <div class="truncate text-[12.5px] text-muted">
-                      {r.snippet || "(attachment)"}
-                    </div>
-                  </A>
-                  <button
-                    type="button"
-                    title="Cancel reminder"
-                    aria-label="Cancel reminder"
-                    onClick={() => void cancel(r.id)}
-                    class="invisible rounded p-1 text-muted transition-colors hover:bg-surface hover:text-fg group-hover:visible"
-                  >
-                    <TrashIcon class="h-3.5 w-3.5" />
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
-
-      <section>
-        <h2 class="mb-2 text-[12px] font-semibold uppercase tracking-wider text-muted">
-          Messages
-        </h2>
+      <Show when={savedItems() !== null || net.isLocal()} fallback={<div class="flex justify-center py-16"><Spinner /></div>}>
         <Show
-          when={(savedItems() ?? []).length > 0}
+          when={!nothing() && !net.isLocal()}
           fallback={
-            <p class="rounded-md border border-border px-4 py-6 text-center text-[13px] text-muted">
-              Nothing saved yet — hover a message and choose{" "}
-              <BookmarkIcon class="inline h-3.5 w-3.5 align-[-2px]" /> Save for
-              later.
-            </p>
+            <Empty
+              title="Nothing saved yet"
+              note={
+                net.isLocal()
+                  ? "Saving needs a server. It works once you connect one."
+                  : "Open the actions on any message and pick the bookmark to keep it here or get a reminder."
+              }
+            />
           }
         >
-          <ul class="divide-y divide-border overflow-hidden rounded-md border border-border">
-            <For each={savedItems()}>
-              {(m) => (
-                <li class="group relative flex items-start gap-3 px-4 py-2.5 transition-colors hover:bg-hover">
-                  <BookmarkIcon class="mt-1 h-4 w-4 shrink-0 text-faint" />
-                  <A
-                    href={`/app/p/${m.project_id}?msg=${m.id}`}
-                    class="min-w-0 flex-1"
-                  >
-                    <div class="flex items-baseline gap-2">
-                      <span class="truncate text-[13px] font-medium">
-                        {m.author.name}
-                      </span>
-                      <span class="text-[11px] text-faint">
-                        {m.project_name}
-                      </span>
-                      <span class="ml-auto text-[11px] text-faint">
-                        {timeAgo(m.saved_at)}
-                      </span>
-                    </div>
-                    <div class="truncate text-[12.5px] text-muted">
-                      {m.body || "(attachment)"}
-                    </div>
-                  </A>
-                </li>
-              )}
-            </For>
-          </ul>
+          <Show when={(reminders() ?? []).length > 0}>
+            <section class="mb-9">
+              <h2 class="mb-2 text-lg font-semibold">Reminders</h2>
+              <ul class={listClass}>
+                <For each={[...pending(), ...fired()]}>
+                  {(r) => (
+                    <li class="flex items-center gap-1 pr-3 transition-colors hover:bg-hover">
+                      <A href={`/app/p/${r.project_id}?msg=${r.message_id}`} class="flex min-w-0 flex-1 items-start gap-3.5 px-4 py-3.5">
+                        <span
+                          class={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-md ${
+                            r.fired_at ? "bg-surface-2 text-faint" : "bg-fg text-bg"
+                          }`}
+                        >
+                          <ClockIcon class="h-4.5 w-4.5" />
+                        </span>
+                        <span class="min-w-0">
+                          <span class="line-clamp-2 text-md">{messagePreview(r.snippet) || "An attachment"}</span>
+                          <span class="mt-0.5 block text-sm text-muted">
+                            {r.author_name}. {fireLabel(r)}
+                          </span>
+                        </span>
+                      </A>
+                      <button
+                        type="button"
+                        aria-label={`Cancel the reminder about ${r.author_name}'s message`}
+                        onClick={() => void cancel(r.id)}
+                        class="h-9 shrink-0 rounded-md px-2.5 text-base font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+                      >
+                        {r.fired_at ? "Clear" : "Cancel"}
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
+
+          <Show when={(savedItems() ?? []).length > 0}>
+            <section>
+              <h2 class="mb-2 text-lg font-semibold">Messages</h2>
+              <ul class="grid gap-3 md:grid-cols-2">
+                <For each={savedItems()}>
+                  {(m) => (
+                    <li class="flex flex-col rounded-xl bg-surface shadow-sm ring-1 ring-border transition-shadow hover:shadow-md">
+                      <A href={`/app/p/${m.project_id}?msg=${m.id}`} class="flex-1 rounded-t-xl px-5 pb-3 pt-4">
+                        <span class="flex items-center gap-2.5">
+                          <Face name={m.author.name} agent={m.author.kind === "agent"} avatar={m.author.avatar_url} size={28} />
+                          <span class="truncate text-md font-semibold">{m.author.name}</span>
+                          <span class="ml-auto shrink-0 text-sm text-muted">{timeAgo(m.created_at)}</span>
+                        </span>
+                        <span class="mt-2.5 line-clamp-4 text-md leading-relaxed">
+                          {messagePreview(m.body) || "An attachment"}
+                        </span>
+                      </A>
+                      <div class="flex items-center gap-2 px-5 pb-3 text-sm text-muted">
+                        <Show when={projects.projects()?.find((p) => p.id === m.project_id)}>
+                          {(p) => <ProjectTile project={p()} size={18} />}
+                        </Show>
+                        <span class="min-w-0 flex-1 truncate">{m.project_name}</span>
+                        <button
+                          type="button"
+                          onClick={() => void toggleSaved(m.id)}
+                          class="-mr-2 h-8 rounded-md px-2 font-medium transition-colors hover:bg-hover hover:text-fg"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
         </Show>
-      </section>
+      </Show>
     </div>
   );
 }

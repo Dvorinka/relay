@@ -6,12 +6,11 @@ on:
   push:
     branches: [main]
 
-# actions:write is required for `gh workflow run` — pushes made with
-# GITHUB_TOKEN do not trigger tag-based workflows, so the release is
-# dispatched explicitly below.
+# Pushing the v* tag triggers KERN's release.yml directly. Do not call
+# `gh workflow run` here: GitHub Actions has no active self-hosted runner
+# for this repo, so dispatching on GHA leaves orphaned queued runs.
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: tag-release
@@ -32,7 +31,7 @@ jobs:
           files=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
           nondocs=$(printf '%s\n' "$files" | grep -vE \
             '(\.md$|^docs/|^\.env\.example$)' || true)
-          if printf '%s' "$msg" | grep -qiE '\[(skip|no)[ -]?release\]'; then
+          if grep -qiE '\[(skip|no)[ -]?release\]' <<< "$msg"; then
             echo "skip: marker in '$msg'"
           elif [ -z "$files" ]; then
             echo "skip: empty diff"
@@ -44,7 +43,7 @@ jobs:
           fi
           echo "SKIP_RELEASE=1" >> "$GITHUB_ENV"
 
-      - name: Bump patch version, push tag, trigger release
+      - name: Bump patch version and push tag
         if: env.SKIP_RELEASE != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,4 +58,3 @@ jobs:
           echo "tagging ${latest} -> ${next}"
           git tag "$next"
           git push origin "$next"
-          gh workflow run release.yml --ref "$next"

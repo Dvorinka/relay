@@ -30,11 +30,10 @@ export default function ForgotPassword() {
   return (
     <AuthLayout
       title="Reset your password"
-      subtitle="Enter your email and we'll send you a reset link"
+      subtitle="We will email you a link to choose a new one."
       footer={
         <>
-          Remembered it?{" "}
-          <A href="/login" class="text-fg underline-offset-2 hover:underline">
+          <A href="/login" class="link font-semibold">
             Back to sign in
           </A>
         </>
@@ -43,8 +42,8 @@ export default function ForgotPassword() {
       <Show
         when={!sent()}
         fallback={
-          <p class="text-[13px] text-muted">
-            If an account exists for that email, a reset link was sent.
+          <p class="rounded-lg bg-sunken px-4 py-3.5 text-md" role="status">
+            If there is an account for that email, the link is on its way. Check your spam folder too.
           </p>
         }
       >
@@ -59,7 +58,7 @@ export default function ForgotPassword() {
             />
           </AuthField>
           <button type="submit" disabled={pending()} class={authButtonClass}>
-            {pending() ? "Sending..." : "Send reset link"}
+            {pending() ? "Sending" : "Send reset link"}
           </button>
         </form>
       </Show>

@@ -136,6 +136,14 @@ type Conversation struct {
 	DefaultAgentID      pgtype.UUID        `json:"default_agent_id"`
 }
 
+type GitProviderSetting struct {
+	Provider  string             `json:"provider"`
+	BaseUrl   string             `json:"base_url"`
+	TokenEnc  []byte             `json:"token_enc"`
+	Enabled   bool               `json:"enabled"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type GithubApp struct {
 	ID               bool               `json:"id"`
 	AppID            int64              `json:"app_id"`

@@ -54,6 +54,9 @@ func (c *GitLabClient) do(ctx context.Context, method, path string, body io.Read
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("PRIVATE-TOKEN", c.token)
 	res, err := c.hc.Do(req)
 	if err != nil {
@@ -73,13 +76,16 @@ func (c *GitLabClient) do(ctx context.Context, method, path string, body io.Read
 // --- gitlab response types ---
 
 type glProject struct {
-	ID           interface{} `json:"id"`
-	Name         string      `json:"name"`
-	Path         string      `json:"path"`
-	FullPath     string      `json:"full_path"`
-	DefaultBranch string     `json:"default_branch"`
-	WebURL       string      `json:"web_url"`
-	Description  string      `json:"description"`
+	ID             interface{} `json:"id"`
+	Name           string      `json:"name"`
+	Path           string      `json:"path"`
+	FullPath       string      `json:"full_path"`
+	DefaultBranch  string      `json:"default_branch"`
+	Visibility     string      `json:"visibility"`
+	WebURL         string      `json:"web_url"`
+	Description    string      `json:"description"`
+	AvatarURL      string      `json:"avatar_url"`
+	LastActivityAt time.Time   `json:"last_activity_at"`
 }
 
 type glIssue struct {
@@ -98,15 +104,21 @@ type glIssue struct {
 }
 
 type glMergeRequest struct {
-	ID           int       `json:"id"`
-	IID          int       `json:"iid"`
-	Title        string    `json:"title"`
-	State        string    `json:"state"`
-	WebURL       string    `json:"web_url"`
-	Draft        bool      `json:"draft"`
-	SourceBranch string    `json:"source_branch"`
-	TargetBranch string    `json:"target_branch"`
-	Author       struct {
+	ID             int        `json:"id"`
+	IID            int        `json:"iid"`
+	Title          string     `json:"title"`
+	State          string     `json:"state"`
+	WebURL         string     `json:"web_url"`
+	Draft          bool       `json:"draft"`
+	SourceBranch   string     `json:"source_branch"`
+	TargetBranch   string     `json:"target_branch"`
+	SHA            string     `json:"sha"`
+	UserNotesCount int        `json:"user_notes_count"`
+	MergedAt       *time.Time `json:"merged_at"`
+	DiffRefs       struct {
+		HeadSHA string `json:"head_sha"`
+	} `json:"diff_refs"`
+	Author struct {
 		Username  string `json:"username"`
 		AvatarURL string `json:"avatar_url"`
 	} `json:"author"`
@@ -164,19 +176,24 @@ func (c *GitLabClient) IsPAT() bool { return c.token != "" }
 func (c *GitLabClient) ListViewerRepos(ctx context.Context) ([]Repo, error) {
 	var out []Repo
 	for page := 1; page <= maxImportPages; page++ {
-		path := fmt.Sprintf("/projects?owned=true&per_page=100&page=%d", page)
+		path := fmt.Sprintf("/projects?membership=true&simple=true&per_page=100&page=%d", page)
 		var batch []glProject
 		if err := c.do(ctx, "GET", path, nil, &batch); err != nil {
 			return nil, err
 		}
 		for _, p := range batch {
-			_, name, _ := strings.Cut(p.FullPath, "/")
+			name := p.Path
+			if i := strings.LastIndex(p.FullPath, "/"); i >= 0 && i+1 < len(p.FullPath) {
+				name = p.FullPath[i+1:]
+			}
 			out = append(out, Repo{
 				Name:          name,
 				FullName:      p.FullPath,
 				DefaultBranch: p.DefaultBranch,
+				Private:       p.Visibility != "public",
 				Description:   p.Description,
-				Owner:         struct{ AvatarURL string `json:"avatar_url"` }{},
+				PushedAt:      p.LastActivityAt,
+				Owner:         struct{ AvatarURL string `json:"avatar_url"` }{AvatarURL: p.AvatarURL},
 			})
 		}
 		if len(batch) < 100 {
@@ -202,8 +219,26 @@ func (c *GitLabClient) ListIssues(ctx context.Context, installID int64, owner, r
 	return c.glIssues(ctx, owner, repo, "opened", 1)
 }
 
+func glQueryState(state string) string {
+	switch strings.ToLower(state) {
+	case "open", "opened":
+		return "opened"
+	case "closed":
+		return "closed"
+	default:
+		return "all"
+	}
+}
+
+func glNormState(state string) string {
+	if state == "opened" {
+		return "open"
+	}
+	return state
+}
+
 func (c *GitLabClient) ListIssuesWithState(ctx context.Context, installID int64, owner, repo, state string) ([]GHIssue, error) {
-	return c.glIssues(ctx, owner, repo, state, 1)
+	return c.glIssues(ctx, owner, repo, glQueryState(state), 1)
 }
 
 func (c *GitLabClient) ListIssuesRecently(ctx context.Context, installID int64, owner, repo string) ([]GHIssue, error) {
@@ -238,7 +273,7 @@ func (c *GitLabClient) glIssueToGH(i glIssue) GHIssue {
 	return GHIssue{
 		Number:    i.IID,
 		Title:     i.Title,
-		State:     i.State,
+		State:     glNormState(i.State),
 		HTMLURL:   i.WebURL,
 		Body:      i.Description,
 		CreatedAt: i.CreatedAt,
@@ -355,7 +390,7 @@ func (c *GitLabClient) ListPRs(ctx context.Context, installID int64, owner, repo
 }
 
 func (c *GitLabClient) ListPRsWithState(ctx context.Context, installID int64, owner, repo, state string) ([]PR, error) {
-	return c.glMRs(ctx, owner, repo, state, 1)
+	return c.glMRs(ctx, owner, repo, glQueryState(state), 1)
 }
 
 func (c *GitLabClient) ListPRsAll(ctx context.Context, installID int64, owner, repo string) ([]PR, error) {
@@ -391,10 +426,26 @@ func (c *GitLabClient) glMRs(ctx context.Context, owner, repo, state string, pag
 }
 
 func (c *GitLabClient) glMRToPR(m glMergeRequest) PR {
+	state := glNormState(m.State)
+	merged := m.State == "merged" || m.MergedAt != nil
+	mergedAt := m.MergedAt
+	if merged {
+		state = "closed"
+		if mergedAt == nil && !m.UpdatedAt.IsZero() {
+			t := m.UpdatedAt
+			mergedAt = &t
+		}
+	}
+	headSHA := m.DiffRefs.HeadSHA
+	if headSHA == "" {
+		headSHA = m.SHA
+	}
 	return PR{
 		Number:    m.IID,
 		Title:     m.Title,
-		State:     m.State,
+		State:     state,
+		Merged:    merged,
+		MergedAt:  mergedAt,
 		HTMLURL:   m.WebURL,
 		Draft:     m.Draft,
 		CreatedAt: m.CreatedAt,
@@ -402,7 +453,7 @@ func (c *GitLabClient) glMRToPR(m glMergeRequest) PR {
 		Head: struct {
 			Ref string `json:"ref"`
 			SHA string `json:"sha"`
-		}{Ref: m.SourceBranch, SHA: ""},
+		}{Ref: m.SourceBranch, SHA: headSHA},
 		Base: struct {
 			Ref string `json:"ref"`
 		}{Ref: m.TargetBranch},
@@ -477,14 +528,60 @@ func (c *GitLabClient) MergePR(ctx context.Context, installID int64, owner, repo
 	return &MergeResult{Merged: out.Merged}, nil
 }
 
-// --- reviews (GitLab approvals differ; kept minimal) ---
+// --- reviews (GitLab approvals + MR notes) ---
 
 func (c *GitLabClient) CreatePRReview(ctx context.Context, installID int64, owner, repo string, number int, event, body string) error {
-	return fmt.Errorf("gitlab: merge request reviews not implemented")
+	ev := strings.ToUpper(strings.TrimSpace(event))
+	if ev == "APPROVE" {
+		path := fmt.Sprintf("/projects/%s/merge_requests/%d/approve", c.projectPath(owner, repo), number)
+		if err := c.do(ctx, "POST", path, nil, nil); err != nil {
+			return err
+		}
+		if strings.TrimSpace(body) == "" {
+			return nil
+		}
+	}
+	note := strings.TrimSpace(body)
+	if ev == "REQUEST_CHANGES" {
+		if note == "" {
+			note = "Changes requested"
+		} else {
+			note = "Changes requested: " + note
+		}
+	}
+	if note == "" {
+		return nil
+	}
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/notes", c.projectPath(owner, repo), number)
+	payload, _ := json.Marshal(map[string]string{"body": note})
+	return c.do(ctx, "POST", path, bytes.NewReader(payload), nil)
 }
 
 func (c *GitLabClient) ListPRReviews(ctx context.Context, installID int64, owner, repo string, number int) ([]PRReview, error) {
-	return nil, fmt.Errorf("gitlab: merge request reviews not implemented")
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/approvals", c.projectPath(owner, repo), number)
+	var out struct {
+		ApprovedBy []struct {
+			User struct {
+				Username  string `json:"username"`
+				AvatarURL string `json:"avatar_url"`
+			} `json:"user"`
+		} `json:"approved_by"`
+	}
+	if err := c.do(ctx, "GET", path, nil, &out); err != nil {
+		return nil, err
+	}
+	res := make([]PRReview, 0, len(out.ApprovedBy))
+	for _, a := range out.ApprovedBy {
+		res = append(res, PRReview{
+			User: struct {
+				Login     string `json:"login"`
+				AvatarURL string `json:"avatar_url"`
+				Type      string `json:"type"`
+			}{Login: a.User.Username, AvatarURL: a.User.AvatarURL, Type: "User"},
+			State: "APPROVED",
+		})
+	}
+	return res, nil
 }
 
 func (c *GitLabClient) ListPRFiles(ctx context.Context, installID int64, owner, repo string, number int) ([]PRFile, error) {
@@ -557,10 +654,11 @@ func (c *GitLabClient) ListCheckRuns(ctx context.Context, installID int64, owner
 	}
 	res := make([]CheckRun, 0, len(batch))
 	for _, p := range batch {
+		st, concl := glPipelineState(p.Status)
 		res = append(res, CheckRun{
 			Name:       "pipeline",
-			Status:     p.Status,
-			Conclusion: p.Status,
+			Status:     st,
+			Conclusion: concl,
 			HTMLURL:    p.WebURL,
 		})
 	}
@@ -661,12 +759,56 @@ func (c *GitLabClient) RepoFile(ctx context.Context, installID int64, owner, rep
 	return string(raw), int64(len(raw)), nil
 }
 
+func glPipelineState(s string) (status, conclusion string) {
+	switch strings.ToLower(s) {
+	case "success":
+		return "completed", "success"
+	case "failed":
+		return "completed", "failure"
+	case "canceled":
+		return "completed", "cancelled"
+	case "skipped":
+		return "completed", "skipped"
+	case "running", "pending":
+		return "in_progress", ""
+	default:
+		return s, ""
+	}
+}
+
 func (c *GitLabClient) ListWorkflowRuns(ctx context.Context, installID int64, owner, repo string, perPage int) ([]WorkflowRun, error) {
-	return nil, fmt.Errorf("gitlab: workflow runs not implemented; use ListCheckRuns for pipelines")
+	if perPage <= 0 || perPage > 100 {
+		perPage = 20
+	}
+	path := fmt.Sprintf("/projects/%s/pipelines?per_page=%d", c.projectPath(owner, repo), perPage)
+	var batch []glPipeline
+	if err := c.do(ctx, "GET", path, nil, &batch); err != nil {
+		return nil, err
+	}
+	res := make([]WorkflowRun, 0, len(batch))
+	for _, p := range batch {
+		st, concl := glPipelineState(p.Status)
+		res = append(res, WorkflowRun{
+			ID:         p.ID,
+			Name:       fmt.Sprintf("pipeline #%d", p.ID),
+			Status:     st,
+			Conclusion: concl,
+			Event:      "pipeline",
+			HeadBranch: p.Ref,
+			HeadSHA:    p.SHA,
+			RunNumber:  int(p.ID),
+			RunAttempt: 1,
+			HTMLURL:    p.WebURL,
+			CreatedAt:  p.CreatedAt,
+			UpdatedAt:  p.UpdatedAt,
+		})
+	}
+	return res, nil
 }
 
 func (c *GitLabClient) RerunWorkflowRun(ctx context.Context, installID int64, owner, repo string, runID int64) error {
-	return fmt.Errorf("gitlab: workflow rerun not implemented")
+	path := fmt.Sprintf("/projects/%s/pipelines/%d/retry", c.projectPath(owner, repo), runID)
+	return c.do(ctx, "POST", path, nil, nil)
 }
 
 // --- labels / assignees / repo metadata ---
@@ -695,9 +837,30 @@ func (c *GitLabClient) CreateRepoLabel(ctx context.Context, installID int64, own
 }
 
 func (c *GitLabClient) ListRepoAssignees(ctx context.Context, installID int64, owner, repo string) ([]GHUser, error) {
-	return nil, fmt.Errorf("gitlab: project members not implemented")
+	path := fmt.Sprintf("/projects/%s/members/all?per_page=100", c.projectPath(owner, repo))
+	var batch []struct {
+		Username  string `json:"username"`
+		AvatarURL string `json:"avatar_url"`
+	}
+	if err := c.do(ctx, "GET", path, nil, &batch); err != nil {
+		return nil, err
+	}
+	res := make([]GHUser, 0, len(batch))
+	for _, m := range batch {
+		res = append(res, GHUser{Login: m.Username, AvatarURL: m.AvatarURL, Type: "User"})
+	}
+	return res, nil
 }
 
 func (c *GitLabClient) ListPRCommentCounts(ctx context.Context, installID int64, owner, repo, state string) (map[int]int, error) {
-	return nil, fmt.Errorf("gitlab: merge request comment counts not implemented")
+	path := fmt.Sprintf("/projects/%s/merge_requests?state=%s&per_page=100", c.projectPath(owner, repo), url.QueryEscape(glQueryState(state)))
+	var batch []glMergeRequest
+	if err := c.do(ctx, "GET", path, nil, &batch); err != nil {
+		return nil, err
+	}
+	counts := make(map[int]int, len(batch))
+	for _, m := range batch {
+		counts[m.IID] = m.UserNotesCount
+	}
+	return counts, nil
 }

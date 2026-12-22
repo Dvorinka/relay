@@ -1,8 +1,15 @@
 import { createSignal } from "solid-js";
 
-// Mobile nav drawer — the Rail renders as a static column on md+ and as an
-// overlay below that; TopBar's hamburger toggles this.
+// Phone nav drawer: the rail is a static column on md+ and an overlay below
+// that, opened from the dock or by swiping in from the left edge.
 const [navOpen, setNavOpen] = createSignal(false);
+
+// The "new project" dialog: opened from the rail and from empty states.
+const [creatingProject, setCreatingProject] = createSignal(false);
+export { creatingProject, setCreatingProject };
+export function startNewProject() {
+  setCreatingProject(true);
+}
 
 export function useNav() {
   return {
@@ -13,8 +20,7 @@ export function useNav() {
   };
 }
 
-// Phones and narrow windows keep a permanent icon rail. The full project
-// list is the drawer. md (768px) is where the rail becomes the desktop column.
+// md (768px) is where the rail becomes the desktop column.
 const narrowQuery =
   typeof window !== "undefined"
     ? window.matchMedia("(max-width: 767.98px)")
@@ -39,9 +45,9 @@ export function initNavSwipe() {
     (e) => {
       const t = e.touches[0];
       if (!t) return;
-      // Opening starts on the icon rail (3.5rem). Closing works anywhere —
-      // the drawer and its backdrop cover the content.
-      tracking = (!navOpen() && t.clientX <= 56) || navOpen();
+      // Opening starts at the screen edge so it can't steal a message swipe.
+      // Closing works anywhere: the drawer and its backdrop cover the rest.
+      tracking = (!navOpen() && t.clientX <= 24) || navOpen();
       x0 = t.clientX;
       y0 = t.clientY;
     },

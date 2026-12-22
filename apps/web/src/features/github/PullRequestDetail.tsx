@@ -5,17 +5,27 @@ import {
   For,
   onCleanup,
   Show,
+  type ParentProps,
 } from "solid-js";
 import { api } from "../../lib/api";
 import { subscribe } from "../../lib/events";
 import { Markdown } from "../../lib/markdown";
 import { timeAgo } from "../../lib/time";
-import { FormError, Spinner } from "../../components/ui";
+import {
+  Empty,
+  FormError,
+  inputClass,
+  listClass,
+  primaryButtonClass,
+  secondaryButtonClass,
+  Spinner,
+  turnButtonClass,
+} from "../../components/ui";
 import { Select } from "../../components/Select";
 import { confirmDestructive } from "../../components/Confirm";
-import { GhAuthor, GhAvatar, GhIssueMeta, markGitHub } from "./GitHub";
+import { ChangedFile, checkState, DiffStat, GhAuthor, GhIssueMeta, GhSection, GhState, OnGitHub, shaClass } from "./GitHub";
 import { openCommit } from "./CommitModal";
-import { ArrowLeftIcon, ExternalLinkIcon } from "../../components/icons";
+import { ArrowLeftIcon } from "../../components/icons";
 
 // PullRequestDetail: the in-app PR view — body, CI checks, commits and the
 // changed-file list, fetched live through the linked repo's installation.
@@ -41,71 +51,48 @@ export function PullRequestDetail(props: {
   onCleanup(unsub);
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col">
-      <div class="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="mx-auto w-full max-w-[1060px] px-4 pb-16 pt-5 sm:px-6">
         <button
           type="button"
           onClick={props.onBack}
-          class="flex h-6 w-6 items-center justify-center rounded text-muted transition-colors hover:bg-hover hover:text-fg"
-          aria-label="Back to pull requests"
+          class="-ml-1.5 mb-4 flex h-8 items-center gap-1.5 rounded-md px-1.5 text-base text-muted transition-colors hover:bg-hover hover:text-fg"
         >
           <ArrowLeftIcon class="h-3.5 w-3.5" />
+          All pull requests
         </button>
-        <span class="min-w-0 flex-1 truncate font-mono text-[12px] text-muted">
-          {props.repo}#{props.number}
-        </span>
-        <Show when={detail.latest?.pull.url}>
-          {(url) => (
-            <a
-              href={url()}
-              target="_blank"
-              rel="noopener"
-              class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-accent hover:underline"
-            >
-              Open on GitHub
-              <ExternalLinkIcon class="h-3 w-3" />
-            </a>
-          )}
-        </Show>
-      </div>
-
-      <Show
-        when={detail.latest}
-        fallback={
-          <div class="flex flex-1 items-center justify-center py-16">
+        <Show
+          when={detail.latest}
+          fallback={
             <Show
               when={detail.error}
-              fallback={<Spinner class="h-4 w-4" />}
+              fallback={
+                <div class="flex justify-center py-16">
+                  <Spinner />
+                </div>
+              }
             >
-              {(err) => (
-                <FormError
-                  message={
-                    (err() as Error)?.message ?? "Could not load the pull request"
-                  }
-                />
-              )}
+              <Empty
+                title={`Could not load ${props.repo}#${props.number}`}
+                note={detail.error instanceof Error ? detail.error.message : "GitHub did not answer."}
+              >
+                <button type="button" onClick={() => void refetch()} class={secondaryButtonClass}>
+                  Try again
+                </button>
+              </Empty>
             </Show>
-          </div>
-        }
-      >
-        {(d) => (
-          <div class="min-h-0 flex-1 overflow-y-auto">
+          }
+        >
+          {(d) => (
             <PRBody
               detail={d()}
               projectId={props.projectId}
               repo={props.repo}
               onMerged={() => void refetch()}
             />
-            <PRChecks checks={d().checks} />
-            <PRCommits
-              commits={d().commits}
-              projectId={props.projectId}
-              repo={props.repo}
-            />
-            <PRFiles files={d().files} />
-          </div>
-        )}
-      </Show>
+          )}
+        </Show>
+      </div>
     </div>
   );
 }
@@ -117,7 +104,6 @@ function PRBody(props: {
   onMerged: () => void;
 }) {
   const pr = () => props.detail.pull;
-  const [confirming, setConfirming] = createSignal(false);
   const [method, setMethod] = createSignal<"merge" | "squash" | "rebase">(
     "merge",
   );
@@ -143,7 +129,6 @@ function PRBody(props: {
       props.onMerged();
     } catch (e) {
       setMergeError(e instanceof Error ? e.message : "Merge failed");
-      setConfirming(false);
     } finally {
       setMerging(false);
     }
@@ -195,342 +180,256 @@ function PRBody(props: {
   };
   const state = () =>
     pr().merged ? "merged" : pr().draft ? "draft" : pr().state;
-  const badge = () =>
-    state() === "merged"
-      ? "border-violet-400/40 bg-violet-500/10 text-violet-500 dark:text-violet-300"
-      : state() === "closed"
-        ? "border-red-400/40 bg-red-500/10 text-red-500 dark:text-red-300"
-        : state() === "draft"
-          ? "border-border bg-hover/60 text-muted"
-          : "border-emerald-400/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300";
+  const decision = () => {
+    const names = (want: string) =>
+      props.detail.reviews
+        .filter((r) => r.state === want)
+        .map((r) => r.login)
+        .join(", ");
+    switch (props.detail.review_decision) {
+      case "approved":
+        return { dot: "bg-good", text: `Approved by ${names("APPROVED") || "a reviewer"}` };
+      case "changes_requested":
+        return { dot: "bg-bad", text: `${names("CHANGES_REQUESTED") || "A reviewer"} asked for changes` };
+      default: {
+        const asked = [...pr().reviewers.map((r) => r.login), ...(pr().teams ?? []).map((t) => t.name)];
+        return asked.length > 0
+          ? { dot: "bg-warn", text: `Waiting for ${asked.join(", ")}` }
+          : { dot: "bg-border-hi", text: "Nobody has reviewed it yet" };
+      }
+    }
+  };
+  const failing = () =>
+    props.detail.checks.filter((c) => checkState(c.status, c.conclusion).dot === "bg-bad").length;
+  const running = () => props.detail.checks.filter((c) => c.status !== "completed").length;
 
   return (
-    <div class="border-b border-border px-4 py-3">
-      <div class="flex items-center gap-2">
-        <h2 class="min-w-0 flex-1 text-[15px] font-semibold leading-snug">
+    <>
+      <header>
+        <h2 class="text-2xl font-semibold leading-tight tracking-[-0.02em] [overflow-wrap:anywhere]">
           {pr().title}
         </h2>
-        <span
-          class={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize ${badge()}`}
-        >
-          {state()}
-        </span>
-      </div>
-      <p class="mt-1 text-[12px] text-muted">
-        {markGitHub("", "inline-block h-3 w-3 align-[-1px]")}
-        <span class="font-mono"> {pr().repo.full_name}#{pr().number}</span>
-        <span>
-          {" "}
-          · <GhAuthor author={pr().author} url={pr().avatar_url} type={pr().author_type} avatarClass="inline-block h-4 w-4 align-[-2px]" /> · {pr().head} → {pr().base} · opened{" "}
-          {timeAgo(pr().created_at)}
-          <Show when={pr().merged_by}>
-            {(mb) => (
-              <>
-                {" "}
-                · merged by{" "}
-                <GhAuthor
-                  author={mb().login}
-                  url={mb().avatar_url}
-                  avatarClass="inline-block h-4 w-4 align-[-2px]"
-                />
-              </>
-            )}
-          </Show>
-        </span>
-      </p>
-      <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
-        <span class="text-emerald-600 dark:text-emerald-400">
-          +{pr().additions}
-        </span>
-        <span class="text-red-600 dark:text-red-400">−{pr().deletions}</span>
-        <span>
-          {pr().changed_files} file{pr().changed_files === 1 ? "" : "s"} ·{" "}
-          {pr().commit_count} commit{pr().commit_count === 1 ? "" : "s"}
-        </span>
-        <Show when={pr().mergeable === "clean"}>
-          <span class="text-emerald-600 dark:text-emerald-400">
-            mergeable
-          </span>
-        </Show>
-        <Show when={pr().mergeable === "conflicting"}>
-          <span class="text-red-600 dark:text-red-400">conflicts</span>
-        </Show>
-        <Show when={props.detail.review_decision === "approved"}>
-          <span class="rounded-full bg-emerald-500/15 px-2 py-px font-medium text-emerald-600 dark:text-emerald-400">
-            approved
-          </span>
-        </Show>
-        <Show when={props.detail.review_decision === "changes_requested"}>
-          <span class="rounded-full bg-red-500/15 px-2 py-px font-medium text-red-600 dark:text-red-400">
-            changes requested
-          </span>
-        </Show>
-        <Show when={props.detail.review_decision === "pending"}>
-          <span class="rounded-full bg-amber-500/15 px-2 py-px font-medium text-amber-600 dark:text-amber-400">
-            review pending
-          </span>
-        </Show>
-        <Show when={(props.detail.reviews?.length ?? 0) > 0}>
-          <span class="flex items-center -space-x-1.5">
-            <For each={props.detail.reviews}>
-              {(rv) => (
-                <span
-                  title={`${rv.login}: ${rv.state.toLowerCase().replace("_", " ")}`}
-                >
-                  <GhAvatar
-                    author={rv.login}
-                    url={rv.avatar_url}
-                    class={`h-4 w-4 ${
-                      rv.state === "APPROVED"
-                        ? "ring-1 ring-emerald-500/70"
-                        : rv.state === "CHANGES_REQUESTED"
-                          ? "ring-1 ring-red-500/70"
-                          : ""
-                    }`}
-                  />
-                </span>
+        <p class="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-md text-muted">
+          <GhState state={state()} />
+          <span class="tabular-nums">#{pr().number}</span> by
+          <GhAuthor author={pr().author} url={pr().avatar_url} type={pr().author_type} />
+          <span>
+            <Show
+              when={pr().merged_by}
+              fallback={
+                <>
+                  wants to merge <span class="font-mono text-base text-fg">{pr().head}</span> into{" "}
+                  <span class="font-mono text-base text-fg">{pr().base}</span>, opened {timeAgo(pr().created_at)}
+                </>
+              }
+            >
+              {(mb) => (
+                <>
+                  merged into <span class="font-mono text-base text-fg">{pr().base}</span> by {mb().login}
+                  <Show when={pr().merged_at}>{(t) => <> {timeAgo(t())}</>}</Show>
+                </>
               )}
-            </For>
+            </Show>
           </span>
-        </Show>
-        <Show when={(pr().reviewers?.length ?? 0) > 0 || (pr().teams?.length ?? 0) > 0}>
-          <span
-            class="flex items-center gap-1"
-            title={`Review requested: ${[...pr().reviewers.map((a) => a.login), ...(pr().teams ?? []).map((t) => `${t.slug} (team)`)].join(", ")}`}
-          >
-            <span class="flex items-center -space-x-1.5">
-              <For each={pr().reviewers.slice(0, 3)}>
-                {(a) => (
-                  <GhAvatar author={a.login} url={a.avatar_url} class="h-4 w-4 ring-1 ring-amber-500/60" />
-                )}
-              </For>
-              <For each={pr().teams ?? []}>
-                {(t) => (
-                  <span
-                    class="flex h-4 w-4 items-center justify-center rounded-full bg-amber-500/15 text-[7.5px] font-semibold text-amber-600 ring-1 ring-amber-500/60 dark:text-amber-400"
-                    title={`Team review requested: ${t.name}`}
-                  >
-                    T
-                  </span>
-                )}
-              </For>
-            </span>
-            review requested
-          </span>
-        </Show>
-        <Show when={pr().assignees?.length > 0}>
-          <span
-            class="flex items-center gap-1"
-            title={`Assigned: ${pr().assignees.map((a) => a.login).join(", ")}`}
-          >
-            <span class="flex items-center -space-x-1.5">
-              <For each={pr().assignees.slice(0, 3)}>
-                {(a) => (
-                  <GhAvatar author={a.login} url={a.avatar_url} class="h-4 w-4" />
-                )}
-              </For>
-            </span>
-            assigned
-          </span>
-        </Show>
-        <GhIssueMeta
-          projectId={props.projectId}
-          repo={props.repo}
-          number={pr().number}
-          labels={pr().labels ?? []}
-          assignees={pr().assignees ?? []}
-          onApplied={() => props.onMerged()}
-        />
-      </div>
-      <Show when={state() === "open" && !pr().draft}>
-        <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+          <OnGitHub href={pr().url} label="Open on GitHub" />
+        </p>
+        <div class="mt-3">
+          <GhIssueMeta
+            projectId={props.projectId}
+            repo={props.repo}
+            number={pr().number}
+            labels={pr().labels ?? []}
+            assignees={pr().assignees ?? []}
+            onApplied={() => props.onMerged()}
+          />
+        </div>
+      </header>
+
+      <div class="mt-8 grid gap-x-9 gap-y-8 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div class="min-w-0 max-lg:order-2">
           <Show
-            when={!confirming()}
-            fallback={
-              <>
+            when={pr().body.trim()}
+            fallback={<p class="text-md text-muted">No description was written for this one.</p>}
+          >
+            <div class="markdown text-md">
+              <Markdown body={pr().body} projectId={props.projectId} allowHtml />
+            </div>
+          </Show>
+          <div class="mt-9">
+            <PRFiles files={props.detail.files} add={pr().additions} del={pr().deletions} />
+            <PRCommits commits={props.detail.commits} projectId={props.projectId} repo={props.repo} />
+          </div>
+        </div>
+
+        <aside class="flex min-w-0 flex-col gap-6 max-lg:order-1">
+          <div class={`${listClass} [&>*]:px-4 [&>*]:py-3.5`}>
+            <Fact dot={decision().dot}>{decision().text}</Fact>
+            <Show when={props.detail.checks.length > 0}>
+              <Fact dot={failing() ? "bg-bad" : running() ? "bg-warn" : "bg-good"}>
+                {failing()
+                  ? `${failing()} of ${props.detail.checks.length} checks failed`
+                  : running()
+                    ? `${running()} checks still running`
+                    : "All checks passed"}
+              </Fact>
+            </Show>
+            <Show when={state() === "open" || state() === "draft"}>
+              <Fact dot={pr().mergeable === "conflicting" ? "bg-bad" : pr().mergeable === "clean" ? "bg-good" : "bg-border-hi"}>
+                {pr().mergeable === "conflicting"
+                  ? `Conflicts with ${pr().base}`
+                  : pr().mergeable === "clean"
+                    ? `Merges cleanly into ${pr().base}`
+                    : "GitHub is still checking for conflicts"}
+              </Fact>
+            </Show>
+            <Show when={state() === "open"}>
+              <div class="flex flex-col gap-2">
                 <Select
                   value={method()}
                   onChange={(v) => setMethod(v as "merge" | "squash" | "rebase")}
-                  ariaLabel="Merge method"
-                  triggerClass="rounded border border-border bg-transparent px-2 py-1 text-[12px]"
+                  ariaLabel="How to merge"
+                  triggerClass={inputClass}
                   options={[
                     { value: "merge", label: "Merge commit" },
-                    { value: "squash", label: "Squash and merge" },
-                    { value: "rebase", label: "Rebase and merge" },
+                    { value: "squash", label: "Squash into one commit" },
+                    { value: "rebase", label: "Rebase" },
                   ]}
                 />
                 <button
                   type="button"
                   disabled={!canMerge()}
-                  onClick={() => void doMerge()}
-                  class="rounded bg-emerald-600 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+                  onClick={() => {
+                    void confirmDestructive({
+                      title: `Merge into ${pr().base}?`,
+                      body: `"${pr().title}" lands on GitHub right away.`,
+                      confirmLabel: "Merge",
+                      danger: false,
+                    }).then((ok) => {
+                      if (ok) void doMerge();
+                    });
+                  }}
+                  class={`${primaryButtonClass} w-full`}
                 >
-                  {merging() ? "Merging…" : "Confirm merge"}
+                  {merging() ? "Merging" : "Merge pull request"}
+                </button>
+                <FormError message={mergeError()} />
+              </div>
+            </Show>
+            <Show when={state() === "draft"}>
+              <p class="text-base text-muted">It is a draft. Mark it ready on GitHub before merging.</p>
+            </Show>
+            <Show when={state() === "closed"}>
+              <div class="flex flex-col gap-2">
+                <button type="button" disabled={stateBusy()} onClick={() => void toggleState()} class={secondaryButtonClass}>
+                  {stateBusy() ? "Reopening" : "Reopen pull request"}
+                </button>
+                <FormError message={stateError()} />
+              </div>
+            </Show>
+          </div>
+
+          <Show when={state() === "open" || state() === "draft"}>
+            <section>
+              <h3 class="text-lg font-semibold">Your review</h3>
+              <p class="mt-0.5 text-base text-muted">It is posted on GitHub under the Relay app's name.</p>
+              <textarea
+                value={reviewBody()}
+                onInput={(e) => setReviewBody(e.currentTarget.value)}
+                rows={4}
+                aria-label="Your review"
+                placeholder="What should change, or what looks good"
+                class={`${inputClass} mt-3 resize-y`}
+              />
+              <div class="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={reviewBusy() !== ""}
+                  onClick={() => void submitReview("APPROVE")}
+                  class={`${turnButtonClass} col-span-2`}
+                >
+                  {reviewBusy() === "APPROVE" ? "Approving" : "Approve"}
                 </button>
                 <button
                   type="button"
-                  disabled={merging()}
-                  onClick={() => setConfirming(false)}
-                  class="rounded px-2 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg"
+                  disabled={reviewBusy() !== "" || !reviewBody().trim()}
+                  onClick={() => void submitReview("REQUEST_CHANGES")}
+                  class={`${secondaryButtonClass} !px-2`}
                 >
-                  Cancel
+                  {reviewBusy() === "REQUEST_CHANGES" ? "Sending" : "Ask for changes"}
                 </button>
-              </>
-            }
-          >
-            <button
-              type="button"
-              disabled={!canMerge()}
-              onClick={() => setConfirming(true)}
-              class="rounded bg-emerald-600 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
-            >
-              Merge pull request
-            </button>
-            <span class="text-[11.5px] text-muted">
-              {pr().mergeable === "conflicting"
-                ? "GitHub reports conflicts — merge may be refused"
-                : "GitHub enforces checks and reviews before merging"}
-            </span>
+                <button
+                  type="button"
+                  disabled={reviewBusy() !== "" || !reviewBody().trim()}
+                  onClick={() => void submitReview("COMMENT")}
+                  class={`${secondaryButtonClass} !px-2`}
+                >
+                  {reviewBusy() === "COMMENT" ? "Sending" : "Just comment"}
+                </button>
+              </div>
+              <Show when={!reviewBody().trim()}>
+                <p class="mt-2 text-base text-muted">Write something first to ask for changes or comment.</p>
+              </Show>
+              <div class="mt-2">
+                <FormError message={reviewError() || stateError()} />
+              </div>
+            </section>
           </Show>
-        </div>
-        <Show when={mergeError()}>
-          {(msg) => <div class="mt-2"><FormError message={msg()} /></div>}
-        </Show>
-      </Show>
-      <Show when={state() === "open"}>
-        <div class="mt-3 border-t border-border/60 pt-3">
-          <label class="mb-1.5 block text-[12px] font-semibold text-muted">
-            Review — lands on GitHub as the Relay app
-          </label>
-          <textarea
-            value={reviewBody()}
-            onInput={(e) => setReviewBody(e.currentTarget.value)}
-            rows={3}
-            placeholder="Optional summary — required when requesting changes"
-            class="w-full resize-y rounded border border-border bg-transparent px-2 py-1.5 text-[12.5px] outline-none placeholder:text-muted/60 focus:border-accent/50"
-          />
-          <div class="mt-2 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={reviewBusy() !== ""}
-              onClick={() => void submitReview("APPROVE")}
-              class="rounded bg-emerald-600/90 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
-            >
-              {reviewBusy() === "APPROVE" ? "Approving…" : "Approve"}
-            </button>
-            <button
-              type="button"
-              disabled={reviewBusy() !== "" || !reviewBody().trim()}
-              title={!reviewBody().trim() ? "A body is required" : ""}
-              onClick={() => void submitReview("COMMENT")}
-              class="rounded border border-border px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-hover disabled:opacity-50"
-            >
-              {reviewBusy() === "COMMENT" ? "Commenting…" : "Comment"}
-            </button>
-            <button
-              type="button"
-              disabled={reviewBusy() !== "" || !reviewBody().trim()}
-              title={!reviewBody().trim() ? "A body is required" : ""}
-              onClick={() => void submitReview("REQUEST_CHANGES")}
-              class="rounded border border-red-400/50 px-2.5 py-1 text-[12px] font-medium text-red-600 transition-colors hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"
-            >
-              {reviewBusy() === "REQUEST_CHANGES"
-                ? "Requesting…"
-                : "Request changes"}
-            </button>
+
+          <PRChecks checks={props.detail.checks} />
+
+          <Show when={state() === "open" || state() === "draft"}>
             <button
               type="button"
               disabled={stateBusy() || reviewBusy() !== ""}
               onClick={() => {
                 void confirmDestructive({
-                  title: `Close PR #${pr().number}`,
-                  body: "The pull request closes on GitHub. It can be reopened.",
+                  title: `Close #${pr().number} without merging?`,
+                  body: "It closes on GitHub too. You can reopen it later.",
                   confirmLabel: "Close pull request",
                 }).then((ok) => {
                   if (ok) void toggleState();
                 });
               }}
-              class="ml-auto rounded px-2 py-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
+              class="self-start text-base text-muted underline decoration-border-hi underline-offset-4 hover:text-bad disabled:opacity-50"
             >
-              {stateBusy() ? "Closing…" : "Close pull request"}
+              {stateBusy() ? "Closing" : "Close without merging"}
             </button>
-          </div>
-          <Show when={reviewError()}>
-            {(msg) => <div class="mt-2"><FormError message={msg()} /></div>}
           </Show>
-        </div>
-      </Show>
-      <Show when={state() === "closed"}>
-        <div class="mt-3 border-t border-border/60 pt-3">
-          <button
-            type="button"
-            disabled={stateBusy()}
-            onClick={() => void toggleState()}
-            class="rounded border border-border px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-hover disabled:opacity-50"
-          >
-            {stateBusy() ? "Reopening…" : "Reopen pull request"}
-          </button>
-          <Show when={stateError()}>
-            {(msg) => <div class="mt-2"><FormError message={msg()} /></div>}
-          </Show>
-        </div>
-      </Show>
-      <Show when={pr().body.trim()}>
-        <div class="markdown mt-3 border-t border-border/60 pt-3">
-          <Markdown
-            body={pr().body}
-            projectId={props.projectId}
-            allowHtml
-          />
-        </div>
-      </Show>
-    </div>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+function Fact(props: ParentProps<{ dot: string }>) {
+  return (
+    <p class="flex items-start gap-3 text-md">
+      <span class={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${props.dot}`} />
+      <span class="min-w-0 [overflow-wrap:anywhere]">{props.children}</span>
+    </p>
   );
 }
 
 function PRChecks(props: { checks: PullDetail["checks"] }) {
-  const icon = (c: PullDetail["checks"][number]) =>
-    c.status !== "completed"
-      ? { cls: "text-amber-500", mark: "◐" }
-      : c.conclusion === "success"
-        ? { cls: "text-emerald-500", mark: "●" }
-        : c.conclusion === "neutral" || c.conclusion === "skipped"
-          ? { cls: "text-muted", mark: "○" }
-          : { cls: "text-red-500", mark: "●" };
   return (
     <Show when={props.checks.length > 0}>
-      <section class="border-b border-border px-4 py-3">
-        <h3 class="mb-1.5 text-[12px] font-semibold text-muted">Checks</h3>
-        <ul class="flex flex-col gap-1">
-          <For each={props.checks}>
-            {(c) => {
-              const i = icon(c);
-              return (
-                <li class="flex items-center gap-2 text-[12.5px]">
-                  <span class={`${i.cls} text-[10px]`}>{i.mark}</span>
-                  <span class="min-w-0 flex-1 truncate">{c.name}</span>
-                  <span class="shrink-0 text-[11px] text-muted">
-                    {c.status === "completed" ? c.conclusion : c.status}
-                  </span>
-                  <Show when={c.url}>
-                    {(url) => (
-                      <a
-                        href={url()}
-                        target="_blank"
-                        rel="noopener"
-                        class="shrink-0 text-accent hover:underline"
-                        aria-label={`${c.name} details`}
-                      >
-                        <ExternalLinkIcon class="h-3 w-3" />
-                      </a>
-                    )}
-                  </Show>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
-      </section>
+      <GhSection title="Checks">
+        <For each={props.checks}>
+          {(c) => {
+            const s = checkState(c.status, c.conclusion);
+            return (
+              <li class="flex items-center gap-3 py-2 pl-4 pr-2">
+                <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${s.dot}`} />
+                <span class="min-w-0 flex-1 truncate text-md">{c.name}</span>
+                <span class="shrink-0 text-base text-muted">{s.word}</span>
+                <Show when={c.url} fallback={<span class="w-2" />}>
+                  {(url) => <OnGitHub href={url()} label={`Open ${c.name} on GitHub`} />}
+                </Show>
+              </li>
+            );
+          }}
+        </For>
+      </GhSection>
     </Show>
   );
 }
@@ -542,70 +441,41 @@ function PRCommits(props: {
 }) {
   return (
     <Show when={props.commits.length > 0}>
-      <section class="border-b border-border px-4 py-3">
-        <h3 class="mb-1.5 text-[12px] font-semibold text-muted">Commits</h3>
-        <ul class="flex flex-col gap-1">
-          <For each={props.commits}>
-            {(cm) => (
-              <li class="flex items-baseline gap-2 text-[12.5px]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    openCommit(props.projectId, props.repo, cm.sha)
-                  }
-                  class="shrink-0 font-mono text-[11.5px] text-accent hover:underline"
-                >
-                  {cm.sha.slice(0, 7)}
-                </button>
-                <span class="min-w-0 flex-1 truncate">{cm.message}</span>
-                <span class="shrink-0 text-[11px] text-muted">
-                  {cm.author} · {timeAgo(cm.date)}
+      <GhSection title="Commits" count={props.commits.length}>
+        <For each={props.commits}>
+          {(cm) => (
+            <li>
+              <button
+                type="button"
+                onClick={() => openCommit(props.projectId, props.repo, cm.sha)}
+                class="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover"
+              >
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-md font-medium">{cm.message}</span>
+                  <span class="block truncate text-base text-muted">
+                    {cm.author}, {timeAgo(cm.date)}
+                  </span>
                 </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </section>
+                <span class={shaClass}>{cm.sha.slice(0, 7)}</span>
+              </button>
+            </li>
+          )}
+        </For>
+      </GhSection>
     </Show>
   );
 }
 
-function PRFiles(props: { files: PullDetail["files"] }) {
-  const statusColor = (s: string) =>
-    s === "added"
-      ? "text-emerald-600 dark:text-emerald-400"
-      : s === "removed"
-        ? "text-red-600 dark:text-red-400"
-        : "text-muted";
+function PRFiles(props: { files: PullDetail["files"]; add: number; del: number }) {
   return (
     <Show when={props.files.length > 0}>
-      <section class="px-4 py-3">
-        <h3 class="mb-1.5 text-[12px] font-semibold text-muted">
-          Changed files
-        </h3>
-        <ul class="flex flex-col gap-1">
-          <For each={props.files}>
-            {(f) => (
-              <li class="flex items-baseline gap-2 text-[12px]">
-                <span class={`shrink-0 font-mono text-[10.5px] ${statusColor(f.status)}`}>
-                  {f.status}
-                </span>
-                <span class="min-w-0 flex-1 truncate font-mono text-[12px]">
-                  {f.filename}
-                </span>
-                <span class="shrink-0 text-[11px]">
-                  <span class="text-emerald-600 dark:text-emerald-400">
-                    +{f.additions}
-                  </span>{" "}
-                  <span class="text-red-600 dark:text-red-400">
-                    −{f.deletions}
-                  </span>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </section>
+      <GhSection
+        title="Changed files"
+        count={props.files.length}
+        action={<DiffStat add={props.add} del={props.del} class="text-base" />}
+      >
+        <For each={props.files}>{(f) => <ChangedFile {...f} />}</For>
+      </GhSection>
     </Show>
   );
 }

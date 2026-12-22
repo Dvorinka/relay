@@ -128,6 +128,61 @@ func (q *Queries) AgentReadersForMessages(ctx context.Context, ids []pgtype.UUID
 	return items, nil
 }
 
+const answerOpenQuestions = `-- name: AnswerOpenQuestions :many
+update messages m
+set tags = array_remove(m.tags, 'needs-input')
+from users me
+where me.id = $1
+  and m.conversation_id = $2
+  and 'needs-input' = any(m.tags)
+  and m.deleted_at is null
+  and m.author_user_id is null
+  and (position(lower('@' || me.name) in lower(m.body)) > 0
+       or exists (select 1
+                  from jsonb_array_elements(coalesce(m.mentions, '[]'::jsonb)) elem
+                  where elem->>'kind' = 'user'
+                    and elem->>'id' = me.id::text))
+  and (m.id = $3::uuid
+       or not exists (select 1 from messages q
+                      where q.id = $3::uuid
+                        and 'needs-input' = any(q.tags)))
+returning m.id, m.author_agent_id
+`
+
+type AnswerOpenQuestionsParams struct {
+	UserID         pgtype.UUID `json:"user_id"`
+	ConversationID pgtype.UUID `json:"conversation_id"`
+	ParentID       pgtype.UUID `json:"parent_id"`
+}
+
+type AnswerOpenQuestionsRow struct {
+	ID            pgtype.UUID `json:"id"`
+	AuthorAgentID pgtype.UUID `json:"author_agent_id"`
+}
+
+// a person posting where an agent asked them something is the answer. A
+// direct reply to one question settles only that one; a plain message
+// settles everything open for that person in the conversation.
+func (q *Queries) AnswerOpenQuestions(ctx context.Context, arg AnswerOpenQuestionsParams) ([]AnswerOpenQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, answerOpenQuestions, arg.UserID, arg.ConversationID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AnswerOpenQuestionsRow{}
+	for rows.Next() {
+		var i AnswerOpenQuestionsRow
+		if err := rows.Scan(&i.ID, &i.AuthorAgentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearConversation = `-- name: ClearConversation :execrows
 update messages set deleted_at = now()
 where conversation_id = $1 and deleted_at is null
@@ -1386,6 +1441,30 @@ func (q *Queries) MarkMessageRead(ctx context.Context, arg MarkMessageReadParams
 	return err
 }
 
+const markQuestionSeen = `-- name: MarkQuestionSeen :exec
+insert into message_reads (message_id, user_id)
+select m.id, u.id
+from messages m
+join conversations c on c.id = m.conversation_id
+join projects p on p.id = c.project_id
+join workspace_members wm on wm.workspace_id = p.workspace_id
+join users u on u.id = wm.user_id
+where m.id = $1
+  and (position(lower('@' || u.name) in lower(m.body)) > 0
+       or exists (select 1
+                  from jsonb_array_elements(coalesce(m.mentions, '[]'::jsonb)) elem
+                  where elem->>'kind' = 'user'
+                    and elem->>'id' = u.id::text))
+on conflict (message_id, user_id) where user_id is not null do nothing
+`
+
+// a settled question must not come back as an unread mention for the people
+// it was put to
+func (q *Queries) MarkQuestionSeen(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, markQuestionSeen, id)
+	return err
+}
+
 const mentionsForUser = `-- name: MentionsForUser :many
 select m.id, m.conversation_id, m.body, m.tags, m.meta, m.silent, m.created_at, m.edited_at,
        m.author_user_id, m.author_agent_id, m.author_kind_snapshot,
@@ -1516,6 +1595,95 @@ func (q *Queries) MessageReadByAgent(ctx context.Context, messageID pgtype.UUID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const openQuestionsForUser = `-- name: OpenQuestionsForUser :many
+select m.id, m.conversation_id, m.body, m.meta, m.created_at,
+       m.author_agent_id,
+       coalesce(a.name, nullif(m.author_name_snapshot, ''), '') as author_name,
+       a.avatar_key as author_avatar,
+       c.project_id, c.kind as conversation_kind, c.issue_id,
+       c.parent_message_id,
+       pm.conversation_id as parent_conversation_id,
+       left(coalesce(ctx.body, ''), 600)::text as context_body,
+       coalesce(cu.name, ca.name, nullif(ctx.author_name_snapshot, ''), '') as context_author
+from messages m
+join conversations c on c.id = m.conversation_id
+join projects p on p.id = c.project_id
+join workspace_members wm on wm.workspace_id = p.workspace_id
+  and wm.user_id = $1
+join users me on me.id = $1
+left join agents a on a.id = m.author_agent_id
+left join messages pm on pm.id = c.parent_message_id
+left join messages ctx on ctx.id = m.parent_id and ctx.deleted_at is null
+left join users cu on cu.id = ctx.author_user_id
+left join agents ca on ca.id = ctx.author_agent_id
+where 'needs-input' = any(m.tags)
+  and m.deleted_at is null
+  and m.author_user_id is null
+  and (position(lower('@' || me.name) in lower(m.body)) > 0
+       or exists (select 1
+                  from jsonb_array_elements(coalesce(m.mentions, '[]'::jsonb)) elem
+                  where elem->>'kind' = 'user'
+                    and elem->>'id' = me.id::text))
+order by m.created_at asc, m.id asc
+limit 50
+`
+
+type OpenQuestionsForUserRow struct {
+	ID                   pgtype.UUID        `json:"id"`
+	ConversationID       pgtype.UUID        `json:"conversation_id"`
+	Body                 string             `json:"body"`
+	Meta                 []byte             `json:"meta"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	AuthorAgentID        pgtype.UUID        `json:"author_agent_id"`
+	AuthorName           string             `json:"author_name"`
+	AuthorAvatar         pgtype.Text        `json:"author_avatar"`
+	ProjectID            pgtype.UUID        `json:"project_id"`
+	ConversationKind     string             `json:"conversation_kind"`
+	IssueID              pgtype.UUID        `json:"issue_id"`
+	ParentMessageID      pgtype.UUID        `json:"parent_message_id"`
+	ParentConversationID pgtype.UUID        `json:"parent_conversation_id"`
+	ContextBody          string             `json:"context_body"`
+	ContextAuthor        string             `json:"context_author"`
+}
+
+// agent questions (request_input) still waiting on the user, oldest first.
+// context_* is the message the question was asked about.
+func (q *Queries) OpenQuestionsForUser(ctx context.Context, userID pgtype.UUID) ([]OpenQuestionsForUserRow, error) {
+	rows, err := q.db.Query(ctx, openQuestionsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OpenQuestionsForUserRow{}
+	for rows.Next() {
+		var i OpenQuestionsForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConversationID,
+			&i.Body,
+			&i.Meta,
+			&i.CreatedAt,
+			&i.AuthorAgentID,
+			&i.AuthorName,
+			&i.AuthorAvatar,
+			&i.ProjectID,
+			&i.ConversationKind,
+			&i.IssueID,
+			&i.ParentMessageID,
+			&i.ParentConversationID,
+			&i.ContextBody,
+			&i.ContextAuthor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const opsStatusEvents = `-- name: OpsStatusEvents :many

@@ -1,0 +1,289 @@
+/* The frame. The app sits inside the mark: an ink stroke around the canvas
+   with a gap on the right edge, and the cyan dot in it. The dot is there
+   when something is waiting on you; when nothing is, the frame closes. */
+
+.frame {
+  --edge: 18px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--frame);
+}
+.frame-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: 10px var(--edge) 10px 0;
+  border-radius: 26px;
+  overflow: hidden auto;
+  background: var(--bg);
+}
+.canvas:focus {
+  outline: none;
+}
+
+.gap {
+  position: absolute;
+  z-index: 30;
+  right: 0;
+  top: 50%;
+  width: calc(var(--edge) + 1px);
+  height: 92px;
+  transform: translateY(-50%);
+  background: var(--bg);
+  transition: height 0.5s var(--ease);
+}
+/* the round ends of the stroke, as drawn in the mark */
+.gap::before,
+.gap::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: var(--edge);
+  height: var(--edge);
+  border-radius: 50%;
+  background: var(--frame);
+}
+.gap::before {
+  top: calc(var(--edge) / -2);
+}
+.gap::after {
+  bottom: calc(var(--edge) / -2);
+}
+.gap-dot {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-on);
+  font: 700 16px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  transform: translateY(-50%);
+  transition:
+    transform 0.35s var(--ease),
+    scale 0.25s var(--ease);
+}
+/* 45px target around a 34px dot */
+.gap-dot::before {
+  content: "";
+  position: absolute;
+  inset: -8px -3px -8px -8px;
+}
+.gap-dot:hover {
+  scale: 1.1;
+}
+.is-clear .gap {
+  height: 0;
+}
+.is-clear .gap-dot {
+  transform: translateY(-50%) scale(0);
+}
+
+.tray {
+  position: absolute;
+  z-index: 40;
+  right: 54px;
+  top: 50%;
+  width: 380px;
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  transform: translateY(-50%);
+  padding: 8px;
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow:
+    var(--lift),
+    0 0 0 1px var(--border);
+  animation: from-gap 0.28s var(--ease);
+}
+@keyframes from-gap {
+  from {
+    opacity: 0;
+    transform: translate(28px, -50%) scale(0.94);
+  }
+}
+
+.baton-pace {
+  animation: pace 2.4s ease-in-out infinite alternate;
+}
+@keyframes pace {
+  from {
+    transform: translateX(-20px);
+  }
+  to {
+    transform: translateX(20px);
+  }
+}
+
+.dock {
+  display: none;
+}
+
+/* Phones: the frame becomes the dock. Same stroke, same gap, same dot,
+   moved to where a thumb can reach it. */
+@media (max-width: 767.98px) {
+  body {
+    background-color: var(--bg);
+    padding-bottom: 0;
+  }
+  .frame {
+    background: var(--bg);
+  }
+  .canvas {
+    margin: 0;
+    border-radius: 0;
+  }
+  .gap,
+  .tray {
+    display: none;
+  }
+  .dock {
+    display: grid;
+    grid-template-columns: 1fr 78px 1fr;
+    align-items: stretch;
+    flex: none;
+    height: calc(62px + env(safe-area-inset-bottom));
+    background: var(--bg);
+  }
+  .dock-side {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 0 14px env(safe-area-inset-bottom) 2px;
+    border-radius: 0 31px 31px 0;
+    background: var(--frame);
+    color: var(--frame-muted);
+  }
+  .dock-side:last-child {
+    border-radius: 31px 0 0 31px;
+    padding: 0 2px env(safe-area-inset-bottom) 14px;
+  }
+  .dock-side > * {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 3px;
+    font-size: 12px;
+    font-weight: 550;
+    outline-color: var(--frame-fg) !important;
+    outline-offset: -4px !important;
+  }
+  .dock-side > .active {
+    color: var(--frame-fg);
+  }
+  .dock-dot {
+    place-self: center;
+    display: grid;
+    place-items: center;
+    width: 58px;
+    height: 58px;
+    margin-bottom: env(safe-area-inset-bottom);
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-on);
+    font: 700 22px/1 var(--font-display);
+    font-variant-numeric: tabular-nums;
+    transition: background 0.3s;
+  }
+  .is-clear .dock-dot {
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+  /* The keyboard needs the room more than the dock does. */
+  .frame:has(.canvas :is(textarea, input:not([type="checkbox"], [type="radio"])):focus) .dock {
+    display: none;
+  }
+}
+
+/* Your turn: the card on top of the queue. The edges under it are the next
+   ones, so the pile gets thinner as you go. */
+.turn-stack {
+  position: relative;
+  isolation: isolate;
+}
+.turn-stack[data-depth="1"] {
+  padding-bottom: 11px;
+}
+.turn-stack[data-depth="2"] {
+  padding-bottom: 21px;
+}
+.turn-stack::before,
+.turn-stack::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 40px 18px 1px;
+  border-radius: 26px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--border),
+    var(--rest);
+}
+.turn-stack[data-depth="2"]::before {
+  bottom: 11px;
+}
+.turn-stack::after {
+  z-index: -2;
+  inset: 40px 38px 1px;
+}
+.turn-stack[data-depth="0"]::before,
+.turn-stack[data-depth="0"]::after,
+.turn-stack[data-depth="1"]::after {
+  display: none;
+}
+.turn-card {
+  overflow: hidden;
+  border-radius: 26px;
+  background: var(--surface);
+  box-shadow:
+    var(--lift),
+    0 0 0 1px var(--border);
+  animation: turn-arrive 0.36s var(--ease);
+}
+@keyframes turn-arrive {
+  from {
+    transform: translateY(12px) scale(0.975);
+  }
+}
+/* handed over: out through the gap */
+.turn-card.is-leaving {
+  transform: translateX(70%) scale(0.5);
+  opacity: 0;
+  transition:
+    transform 0.34s cubic-bezier(0.6, 0, 0.9, 0.5),
+    opacity 0.3s 0.06s;
+}
+.turn-settle {
+  animation: turn-settle 0.5s var(--ease);
+}
+@keyframes turn-settle {
+  from {
+    transform: scale(0.82);
+    opacity: 0;
+  }
+}
+.rail-drawer {
+  animation: drawer-in 0.28s var(--ease);
+}
+@keyframes drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+/* No rail at the door, so the stroke runs all the way round. */
+@media (min-width: 768px) {
+  .auth-canvas {
+    margin-left: var(--edge);
+  }
+}

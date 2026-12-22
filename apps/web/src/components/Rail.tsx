@@ -24,8 +24,8 @@ import {
   useVersion,
 } from "../lib/updates";
 import { subscribe } from "../lib/events";
-import { deriveKey, initials } from "../lib/text";
-import { useNarrow, useNav } from "../stores/nav";
+import { deriveKey, messagePreview } from "../lib/text";
+import { creatingProject, setCreatingProject, useNarrow, useNav } from "../stores/nav";
 import {
   setProjectOrder,
   setProjectSort,
@@ -35,7 +35,6 @@ import { useSession } from "../stores/session";
 import { activeWorkspace, setActiveWorkspace } from "../stores/workspace";
 import {
   refreshUnread,
-  usePendingReviews,
   useUnread,
   useUnreadConversations,
 } from "../stores/unread";
@@ -47,42 +46,74 @@ import {
 } from "../lib/connections";
 import { serverState, watchServer } from "../lib/offline";
 import {
+  AgentIcon,
   BulbIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
-  ChevronRightIcon,
   CircleDotIcon,
   GitPullRequestIcon,
   GripIcon,
   BookmarkIcon,
   InboxIcon,
-  IssueIcon,
+  ListIcon,
   LockIcon,
+  MoonIcon,
   PlusIcon,
   ReplyIcon,
+  SearchIcon,
   SettingsIcon,
+  SunIcon,
   ThreadIcon,
   TrashIcon,
 } from "./icons";
+import { openPalette } from "./CommandPalette";
+import { turnPhrase } from "./Frame";
+import { Baton, Face, ProjectTile, RelayMark } from "./glyphs";
 import { RepoPicker } from "./RepoPicker";
+import { toggleTheme, useTheme } from "../stores/theme";
+import { useTurn } from "../stores/turn";
 import { confirmDestructive } from "./Confirm";
-import { FormError, inputClass, SubmitButton, Tip } from "./ui";
+import { Modal } from "./Modal";
+import { Field, FormError, inputClass, secondaryButtonClass, SubmitButton, Tip } from "./ui";
 
-const navClass =
-  "flex items-center gap-2 rounded-md px-2 py-2 text-[14px] text-muted transition-colors hover:bg-hover hover:text-fg sm:py-1.5 sm:text-[13px]";
-
-function NavItem(props: ParentProps<{ href: string }>) {
+function NavItem(props: ParentProps<{ href: string; end?: boolean }>) {
   const { closeNav } = useNav();
   return (
     <A
       href={props.href}
-      class={navClass}
-      activeClass="bg-hover text-fg"
+      end={props.end}
+      class="flex min-h-11 items-center gap-2.5 rounded-md px-2.5 text-md transition-colors hover:bg-hover md:min-h-9"
+      activeClass="bg-surface font-semibold"
       onClick={closeNav}
     >
       {props.children}
     </A>
+  );
+}
+
+/** Cyan: waiting on you. */
+function TurnCount(props: { n: number; class?: string }) {
+  return (
+    <Show when={props.n > 0}>
+      <span
+        title={turnPhrase(props.n)}
+        class={`min-w-5.5 shrink-0 rounded-full bg-turn px-1.5 text-center text-sm font-bold leading-5.5 tabular-nums text-turn-on ${props.class ?? ""}`}
+      >
+        {props.n > 99 ? "99+" : props.n}
+      </span>
+    </Show>
+  );
+}
+
+/** Unread is only news, so it stays quiet: a number, no fill. */
+function UnreadCount(props: { n: number }) {
+  return (
+    <Show when={props.n > 0}>
+      <span class="shrink-0 px-1 text-sm font-semibold tabular-nums" title={`${props.n} unread`}>
+        {props.n > 99 ? "99+" : props.n}
+      </span>
+    </Show>
   );
 }
 
@@ -92,10 +123,12 @@ function ProjectRow(props: {
   onGripDown: (e: PointerEvent) => void;
 }) {
   const { unread } = useUnread();
-  const { pendingReviews } = usePendingReviews();
+  const { closeNav } = useNav();
+  const { turn } = useTurn();
   const location = useLocation();
   const n = () => unread()[props.project.id] ?? 0;
-  const pending = () => pendingReviews()[props.project.id] ?? 0;
+  const waiting = () =>
+    turn().filter((i) => i.projectId === props.project.id).length;
   // Channels nest under the project Discord-style. The viewed project
   // opens by default; others expand on demand so the rail stays quiet.
   const active = () =>
@@ -114,70 +147,40 @@ function ProjectRow(props: {
     <div>
       <div
         data-rail-pid={props.project.id}
-        class={`group flex items-center ${props.dragging ? "opacity-50" : ""}`}
+        class={`group relative flex items-center rounded-md transition-colors hover:bg-hover ${
+          active() ? "bg-surface" : ""
+        } ${props.dragging ? "opacity-50" : ""}`}
       >
+        <A
+          href={`/app/p/${props.project.id}`}
+          onClick={closeNav}
+          activeClass=""
+          class={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-md pl-2.5 text-md md:min-h-9 ${
+            active() || n() > 0 ? "font-semibold" : ""
+          }`}
+        >
+          <ProjectTile project={props.project} />
+          <span class="min-w-0 flex-1 truncate">{props.project.name}</span>
+          <UnreadCount n={n()} />
+          <TurnCount n={waiting()} />
+        </A>
         <button
           type="button"
-          aria-label={expanded() ? "Hide channels" : "Show channels"}
+          aria-label={`${expanded() ? "Hide" : "Show"} channels in ${props.project.name}`}
           aria-expanded={expanded()}
           onClick={() => setManual(!expanded())}
-          class="shrink-0 rounded p-0.5 text-faint transition-colors hover:text-fg"
+          class="flex h-9 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:text-fg"
         >
           <ChevronDownIcon
             class={`h-3 w-3 transition-transform ${expanded() ? "" : "-rotate-90"}`}
           />
         </button>
-        <div class="min-w-0 flex-1">
-        <NavItem href={`/app/p/${props.project.id}`}>
-          <span
-            class="h-2 w-2 shrink-0 rounded-full"
-            style={{
-              "background-color": props.project.color ?? "var(--accent)",
-            }}
-          />
-          <Show
-            when={props.project.icon_url}
-            fallback={
-              <span class="shrink-0 text-[11px] font-medium text-muted">
-                {initials(props.project.name)}
-              </span>
-            }
-          >
-            {(url) => (
-              <img
-                src={mediaURL(url())}
-                alt=""
-                class="h-4.5 w-4.5 shrink-0 rounded-md object-cover"
-              />
-            )}
-          </Show>
-          <span class="truncate">{props.project.name}</span>
-          <Show when={pending() > 0}>
-            <Tip
-              text="Pending reviews"
-              hint={`${pending()} agent review(s) awaiting a verdict`}
-              class="ml-auto"
-            >
-              <span class="ml-auto rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-600 dark:text-amber-400">
-                {pending()}
-              </span>
-            </Tip>
-          </Show>
-          <Show when={n() > 0}>
-            <span
-              class={`rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium leading-none text-white ${pending() > 0 ? "" : "ml-auto"}`}
-            >
-              {n() > 99 ? "99+" : n()}
-            </span>
-          </Show>
-        </NavItem>
-        </div>
         <button
           type="button"
           aria-label={`Reorder ${props.project.name}`}
           title="Drag to reorder"
           onPointerDown={(e) => props.onGripDown(e)}
-          class="shrink-0 cursor-grab touch-none rounded p-1 text-faint opacity-0 transition-opacity hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 active:cursor-grabbing"
+          class="absolute -left-2 top-1/2 -translate-y-1/2 cursor-grab touch-none rounded p-0.5 text-muted opacity-0 transition-opacity hover:text-fg focus-visible:opacity-100 active:cursor-grabbing md:group-hover:opacity-100"
         >
           <GripIcon class="h-3 w-3" />
         </button>
@@ -245,7 +248,7 @@ function ProjectChildren(props: { project: Project }) {
           await api.listMessages(conv.id, { limit: 1 })
         ).messages[0];
         if (!latest) {
-          setError("Post a message first — threads root at a message");
+          setError("Post a message in the chat first. A thread starts from one.");
           return;
         }
         const res = await api.createThread(latest.id, n);
@@ -292,11 +295,11 @@ function ProjectChildren(props: { project: Project }) {
   }
 
   const rowClass = (on: boolean) =>
-    `group flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] transition-colors hover:bg-hover ${
-      on ? "bg-hover text-fg" : "text-muted hover:text-fg"
+    `group flex min-h-10 items-center gap-1.5 rounded px-2.5 text-base transition-colors hover:bg-hover md:min-h-7.5 ${
+      on ? "font-semibold text-fg" : "text-muted hover:text-fg"
     }`;
   const delBtn =
-    "shrink-0 rounded p-0.5 text-faint opacity-0 transition-opacity hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100";
+    "shrink-0 rounded p-0.5 text-faint opacity-0 transition-opacity hover:text-bad focus-visible:opacity-100 group-hover:opacity-100";
 
   const channelIDs = () => new Set((channels.latest ?? []).map((ch) => ch.id));
   // Threads rooted inside a channel are its sub-chats (support tickets);
@@ -315,14 +318,10 @@ function ProjectChildren(props: { project: Project }) {
         class="flex min-w-0 flex-1 items-center gap-1.5"
       >
         <ThreadIcon class="h-3 w-3 shrink-0 text-faint" />
-        <span class="min-w-0 flex-1 truncate">{t.title || "Thread"}</span>
-        <Show when={unreadFor(t.id) > 0}>
-          <span class="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium leading-none text-white">
-            {unreadFor(t.id)}
-          </span>
-        </Show>
+        <span class="min-w-0 flex-1 truncate">{messagePreview(t.title ?? "") || "Thread"}</span>
+        <UnreadCount n={unreadFor(t.id)} />
         <Show when={t.reply_count > 0 && unreadFor(t.id) === 0}>
-          <span class="shrink-0 text-[10px] text-faint">{t.reply_count}</span>
+          <span class="shrink-0 text-xs text-faint">{t.reply_count}</span>
         </Show>
       </A>
       <button
@@ -338,7 +337,7 @@ function ProjectChildren(props: { project: Project }) {
   );
 
   return (
-    <div class="ml-4 flex flex-col gap-0.5 border-l border-border pl-1.5">
+    <div class="mb-1.5 ml-5 mt-0.5 flex flex-col border-l-2 border-border pl-2">
       <For each={channels.latest}>
         {(ch: Channel) => (
           <>
@@ -347,19 +346,22 @@ function ProjectChildren(props: { project: Project }) {
                 href={`/app/p/${props.project.id}/c/${ch.id}`}
                 class="flex min-w-0 flex-1 items-center gap-1.5"
               >
-                <span class="text-faint">#</span>
-                <span class="min-w-0 flex-1 truncate">{ch.name}</span>
+                                <span class="min-w-0 flex-1 truncate">{ch.name}</span>
                 <Show when={ch.intake_mode}>
                   <Tip
                     text={
                       ch.intake_mode === "chat"
-                        ? "Support intake — live chat"
-                        : "Support intake — receive only"
+                        ? "Live chat with your product"
+                        : ch.intake_mode === "ops"
+                          ? "Service status"
+                          : "Reports from your product"
                     }
                     hint={
                       ch.intake_mode === "chat"
-                        ? "The platform posts reports and pulls replies"
-                        : "External reports land here via an inbound hook"
+                        ? "It posts here, and your replies go back to it"
+                        : ch.intake_mode === "ops"
+                          ? "Uptime checks, errors and deploys land here"
+                          : "They land here. Replies stay in Relay"
                     }
                     class="shrink-0"
                   >
@@ -382,11 +384,7 @@ function ProjectChildren(props: { project: Project }) {
                     <LockIcon class="h-3 w-3 shrink-0 text-faint" />
                   </Tip>
                 </Show>
-                <Show when={unreadFor(ch.id) > 0}>
-                  <span class="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium leading-none text-white">
-                    {unreadFor(ch.id)}
-                  </span>
-                </Show>
+                <UnreadCount n={unreadFor(ch.id)} />
               </A>
               <button
                 type="button"
@@ -412,7 +410,7 @@ function ProjectChildren(props: { project: Project }) {
             <button
               type="button"
               onClick={() => setAdding("channel")}
-              class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-faint transition-colors hover:bg-hover hover:text-fg"
+              class="flex min-h-10 items-center gap-1.5 rounded px-2.5 text-base text-faint transition-colors hover:bg-hover hover:text-fg md:min-h-7.5"
             >
               <PlusIcon class="h-3 w-3" />
               New channel
@@ -420,7 +418,7 @@ function ProjectChildren(props: { project: Project }) {
             <button
               type="button"
               onClick={() => setAdding("thread")}
-              class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-faint transition-colors hover:bg-hover hover:text-fg"
+              class="flex min-h-10 items-center gap-1.5 rounded px-2.5 text-base text-faint transition-colors hover:bg-hover hover:text-fg md:min-h-7.5"
             >
               <PlusIcon class="h-3 w-3" />
               New thread
@@ -440,10 +438,10 @@ function ProjectChildren(props: { project: Project }) {
               }
             }}
             placeholder={
-              adding() === "channel" ? "channel-name" : "thread-title"
+              adding() === "channel" ? "Channel name" : "What the thread is about"
             }
             maxLength={60}
-            class={inputClass + " h-6 px-1.5 text-[12px]"}
+            class={inputClass + " h-6 px-1.5 text-sm"}
           />
           <FormError message={error()} />
         </form>
@@ -496,6 +494,7 @@ function NewProjectForm(props: { onDone: () => void }) {
         await api
           .linkRepo(project.id, {
             installation_id: selected.installation_id,
+            provider: selected.provider,
             owner: selected.owner,
             name: selected.name,
             default_branch: selected.default_branch,
@@ -513,117 +512,120 @@ function NewProjectForm(props: { onDone: () => void }) {
   }
 
   return (
-    <form
-      onSubmit={onSubmit}
-      class="flex flex-col gap-1.5 px-2 pb-2"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          props.onDone();
-        }
-      }}
-    >
-      <input
-        ref={(el) => el.focus()}
-        type="text"
-        placeholder="Project name"
-        aria-label="Project name"
-        required
-        value={name()}
-        onInput={(e) => {
-          setName(e.currentTarget.value);
-          setNameEdited(true);
-          if (!keyEdited()) {
-            setKey(deriveKey(e.currentTarget.value));
-          }
-        }}
-        class={inputClass}
-      />
-      <input
-        type="text"
-        placeholder="Description (optional)"
-        aria-label="Project description"
-        value={desc()}
-        onInput={(e) => {
-          setDesc(e.currentTarget.value);
-          setDescEdited(true);
-        }}
-        class={inputClass}
-      />
-      <input
-        type="text"
-        placeholder="KEY"
-        aria-label="Project key"
-        required
-        pattern="[A-Z0-9]{2,6}"
-        maxlength={6}
-        title="2-6 uppercase letters or digits"
-        value={key()}
-        onInput={(e) => {
-          setKeyEdited(true);
-          setKey(e.currentTarget.value.toUpperCase());
-        }}
-        class={`${inputClass} font-mono uppercase`}
-      />
+    <form onSubmit={onSubmit} class="mt-4 flex flex-col gap-4">
       <Show when={repoList().length > 0}>
-        <RepoPicker
-          repos={repoList()}
-          value={repo()}
-          placeholder="Link GitHub repo (optional)"
-          onPick={(r) => {
-            setRepo(r?.full_name ?? "");
-            if (r) {
-              // Prefill from GitHub metadata — only while the user hasn't
-              // typed their own, so a re-pick still updates the fields.
-              if (!nameEdited()) {
-                setName(r.name);
-                if (!keyEdited()) setKey(deriveKey(r.name));
+        <div>
+          <p class="mb-1.5 text-base font-medium">GitHub repository</p>
+          <RepoPicker
+            repos={repoList()}
+            value={repo()}
+            placeholder="None, or pick one to link"
+            onPick={(r) => {
+              setRepo(r?.full_name ?? "");
+              if (r) {
+                // Prefill from GitHub metadata - only while the user hasn't
+                // typed their own, so a re-pick still updates the fields.
+                if (!nameEdited()) {
+                  setName(r.name);
+                  if (!keyEdited()) setKey(deriveKey(r.name));
+                }
+                if (!descEdited() && r.description) setDesc(r.description);
               }
-              if (!descEdited() && r.description) setDesc(r.description);
-            }
+            }}
+          />
+        </div>
+      </Show>
+      <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
+        <Field label="Name">
+          <input
+            ref={(el) => requestAnimationFrame(() => el.focus())}
+            type="text"
+            required
+            value={name()}
+            onInput={(e) => {
+              setName(e.currentTarget.value);
+              setNameEdited(true);
+              if (!keyEdited()) {
+                setKey(deriveKey(e.currentTarget.value));
+              }
+            }}
+            class={inputClass}
+          />
+        </Field>
+        <Field label="Short code">
+          <input
+            type="text"
+            required
+            pattern="[A-Z0-9]{2,6}"
+            maxlength={6}
+            title="2 to 6 letters or digits"
+            value={key()}
+            onInput={(e) => {
+              setKeyEdited(true);
+              setKey(e.currentTarget.value.toUpperCase());
+            }}
+            class={inputClass}
+          />
+        </Field>
+      </div>
+      <p class="-mt-2 text-base text-muted">
+        Issues are numbered with the code, like {key() || "ABC"}-12.
+      </p>
+      <Field label="What it is about">
+        <input
+          type="text"
+          placeholder="Optional"
+          value={desc()}
+          onInput={(e) => {
+            setDesc(e.currentTarget.value);
+            setDescEdited(true);
           }}
+          class={inputClass}
         />
-      </Show>
-      <Show when={repos() === null}>
-        <p class="px-0.5 text-[11.5px] text-muted">
-          <A href="/app/settings" class="text-accent hover:underline">
-            Connect GitHub
+      </Field>
+      <Show when={repos.state === "ready" && repoList().length === 0}>
+        <p class="text-base text-muted">
+          Want its GitHub issues and pull requests here too?{" "}
+          <A href="/app/settings" class="link" onClick={props.onDone}>
+            {repos() === null ? "Connect GitHub in Settings" : "Give Relay access to a repository"}
           </A>{" "}
-          in Settings to link a repository.
-        </p>
-      </Show>
-      <Show when={repos() !== null && repos() !== undefined && repoList().length === 0}>
-        <p class="px-0.5 text-[11.5px] text-muted">
-          GitHub connected — install the app on repositories from{" "}
-          <A href="/app/settings" class="text-accent hover:underline">
-            Settings
-          </A>
-          .
+          first, or do it later.
         </p>
       </Show>
       <FormError message={error()} />
-      <div class="flex gap-1.5">
-        <SubmitButton pending={pending()} class="h-7 px-2.5">
-          {pending() ? "Creating..." : "Create"}
-        </SubmitButton>
-        <button
-          type="button"
-          onClick={props.onDone}
-          class="inline-flex h-7 items-center justify-center rounded-md px-2.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
-        >
+      <div class="flex justify-end gap-2">
+        <button type="button" onClick={props.onDone} class={secondaryButtonClass}>
           Cancel
         </button>
+        <SubmitButton pending={pending()}>{pending() ? "Creating" : "Create project"}</SubmitButton>
       </div>
     </form>
   );
 }
 
-// Collapsed icon strip: project icons carry unread/review badges, matching
-// the "icons with numbers" minimized look. Clicks navigate as usual.
+/** Mounted once in the frame, so every "New project" button can open it. */
+export function NewProjectDialog() {
+  const { closeNav } = useNav();
+  const done = () => {
+    setCreatingProject(false);
+    closeNav();
+  };
+  return (
+    <Modal open={creatingProject()} onClose={done} title="New project" note="One place for its chat, issues, code and agents.">
+      <NewProjectForm onDone={done} />
+    </Modal>
+  );
+}
+
+const stripLink =
+  "relative flex h-10 w-10 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg";
+
+// Collapsed icon strip (desktop only): the same places, icons and counts.
 function CollapsedRail(props: { onExpand: () => void }) {
   const projects = useProjects();
   const session = useSession();
   const { unread } = useUnread();
-  const { pendingReviews } = usePendingReviews();
+  const { turn } = useTurn();
   const active = activeWorkspace(session.workspaces);
   const list = () =>
     projects
@@ -631,121 +633,88 @@ function CollapsedRail(props: { onExpand: () => void }) {
       .filter((p) => !active() || p.workspace_id === active()!.id);
   const totalUnread = () =>
     Object.values(unread()).reduce((s, n) => s + n, 0);
+  const dot = "absolute h-2.5 w-2.5 rounded-full ring-2 ring-frame";
   return (
-    <div class="flex w-14 flex-col items-center gap-1 py-2">
-      <Tip text="Expand sidebar" hint="Show project names and navigation">
+    <nav aria-label="Main" class="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto pb-3 pt-4">
+      <Tip text="Expand sidebar">
         <button
           type="button"
           onClick={props.onExpand}
           aria-label="Expand sidebar"
-          class="mb-1 flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
+          class="mb-2 flex h-10 w-10 items-center justify-center rounded-md transition-colors hover:bg-hover"
         >
-          <ChevronRightIcon class="h-4 w-4" />
+          <RelayMark class="h-7 w-7" closed={turn().length === 0} />
         </button>
       </Tip>
-      <Tip text="Inbox" hint="">
-        <A
-          href="/app/inbox"
-          aria-label="Inbox"
-          class="relative flex h-9 w-9 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-        >
-          <InboxIcon class="h-4 w-4" />
+      <Tip text="Your turn">
+        <A href="/app" end aria-label={turnPhrase(turn().length)} class={stripLink} activeClass="!bg-surface !text-fg">
+          <Baton state={turn().length ? "yours" : "open"} decorative class="h-5 w-5" />
+        </A>
+      </Tip>
+      <Tip text="Inbox">
+        <A href="/app/inbox" aria-label={`Inbox, ${totalUnread()} unread`} class={stripLink} activeClass="!bg-surface !text-fg">
+          <InboxIcon class="h-4.5 w-4.5" />
           <Show when={totalUnread() > 0}>
-            <span class="absolute -bottom-0.5 -right-0.5 rounded-full bg-accent px-1 font-mono text-[8.5px] font-bold leading-3 text-white">
-              {totalUnread() > 99 ? "99+" : totalUnread()}
-            </span>
+            <span class={`${dot} right-1.5 top-1.5 bg-fg`} />
           </Show>
         </A>
       </Tip>
-      <Tip text="Saved" hint="">
-        <A
-          href="/app/saved"
-          aria-label="Saved"
-          class="flex h-9 w-9 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-        >
-          <BookmarkIcon class="h-4 w-4" />
+      <Tip text="Work">
+        <A href="/app/overview" aria-label="Work" class={stripLink} activeClass="!bg-surface !text-fg">
+          <ListIcon class="h-4.5 w-4.5" />
         </A>
       </Tip>
-      <Tip text="Ideas" hint="">
-        <A
-          href="/app/ideas"
-          aria-label="Ideas"
-          class="flex h-9 w-9 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-        >
-          <BulbIcon class="h-4 w-4" />
+      <Tip text="Agents">
+        <A href="/app/agents" aria-label="Agents" class={stripLink} activeClass="!bg-surface !text-fg">
+          <AgentIcon class="h-4.5 w-4.5" />
         </A>
       </Tip>
+      <Tip text="Ideas">
+        <A href="/app/ideas" aria-label="Ideas" class={stripLink} activeClass="!bg-surface !text-fg">
+          <BulbIcon class="h-4.5 w-4.5" />
+        </A>
+      </Tip>
+      <Tip text="Saved">
+        <A href="/app/saved" aria-label="Saved" class={stripLink} activeClass="!bg-surface !text-fg">
+          <BookmarkIcon class="h-4.5 w-4.5" />
+        </A>
+      </Tip>
+      <span class="my-2 h-0.5 w-6 shrink-0 rounded-full bg-border" />
       <For each={list()}>
         {(p) => {
           const n = () => unread()[p.id] ?? 0;
-          const pending = () => pendingReviews()[p.id] ?? 0;
+          const waiting = () => turn().filter((i) => i.projectId === p.id).length;
           return (
-            <Tip text={p.name} hint="">
-              <A
-                href={`/app/p/${p.id}`}
-                aria-label={p.name}
-                class="relative flex h-9 w-9 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-              >
-                <Show
-                  when={p.icon_url}
-                  fallback={
-                    <span
-                      class="flex h-6 w-6 items-center justify-center rounded-md text-[9px] font-semibold uppercase text-white"
-                      style={{
-                        "background-color": p.color ?? "var(--accent)",
-                      }}
-                    >
-                      {initials(p.name)}
-                    </span>
-                  }
-                >
-                  {(url) => (
-                    <img
-                      src={mediaURL(url())}
-                      alt=""
-                      class="h-6 w-6 rounded-md object-cover"
-                    />
-                  )}
-                </Show>
-                <Show when={pending() > 0}>
-                  <span class="absolute -right-0.5 -top-0.5 rounded-full bg-amber-500 px-1 font-mono text-[8.5px] font-bold leading-3 text-white">
-                    {pending()}
-                  </span>
-                </Show>
-                <Show when={n() > 0}>
-                  <span class="absolute -bottom-0.5 -right-0.5 rounded-full bg-accent px-1 font-mono text-[8.5px] font-bold leading-3 text-white">
-                    {n() > 99 ? "99+" : n()}
-                  </span>
+            <Tip
+              text={p.name}
+              hint={waiting() ? turnPhrase(waiting()) : n() ? `${n()} unread` : undefined}
+            >
+              <A href={`/app/p/${p.id}`} aria-label={p.name} class={stripLink} activeClass="!bg-surface">
+                <ProjectTile project={p} size={26} />
+                <Show when={waiting() > 0 || n() > 0}>
+                  <span class={`${dot} right-1 top-1 ${waiting() > 0 ? "bg-turn" : "bg-fg"}`} />
                 </Show>
               </A>
             </Tip>
           );
         }}
       </For>
-      <div class="mt-auto">
-        <Tip text="Settings" hint="">
-          <A
-            href="/app/settings"
-            aria-label="Settings"
-            class="flex h-9 w-9 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <SettingsIcon class="h-4 w-4" />
-          </A>
-        </Tip>
+      <div class="mt-auto pt-3">
+        <AccountMenu compact />
       </div>
-    </div>
+    </nav>
   );
 }
 
 export function Rail() {
   const session = useSession();
   const projects = useProjects();
-  const { navOpen, openNav, closeNav } = useNav();
+  const { navOpen, closeNav } = useNav();
   const narrow = useNarrow();
-  // On a phone the aside is either the icon rail or the overlay drawer.
-  // Desktop keeps the resizable column. The drawer sits above thread panels.
+  // On a phone the rail is a drawer opened from the dock; desktop keeps the
+  // resizable column. The drawer sits above thread panels.
   const drawer = () => narrow() && navOpen();
-  const [creating, setCreating] = createSignal(false);
+  const { turn } = useTurn();
   onMount(refreshUnread);
   const unsub = subscribe((e) => {
     if (
@@ -833,7 +802,7 @@ export function Rail() {
   // Width + collapse persist; dragging the right edge resizes (left rail, so
   // dragging right grows it). The mobile drawer ignores both and stays w-64.
   const [railW, setRailW] = createSignal(
-    Math.min(400, Math.max(160, Number(localStorage.getItem("relay.leftrail.w")) || 224)),
+    Math.min(400, Math.max(208, Number(localStorage.getItem("relay.leftrail.w")) || 256)),
   );
   const [collapsed, setCollapsed] = createSignal(
     localStorage.getItem("relay.leftrail.collapsed") === "1",
@@ -845,7 +814,7 @@ export function Rail() {
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     const move = (ev: PointerEvent) => {
-      setRailW(Math.min(400, Math.max(160, startW + (ev.clientX - startX))));
+      setRailW(Math.min(400, Math.max(208, startW + (ev.clientX - startX))));
     };
     const up = () => {
       el.removeEventListener("pointermove", move);
@@ -863,7 +832,7 @@ export function Rail() {
   }
 
   return (
-    <>
+    <Show when={!narrow() || drawer()}>
       <Show when={drawer()}>
         <button
           type="button"
@@ -871,148 +840,290 @@ export function Rail() {
           onClick={closeNav}
           class="fixed inset-0 z-[65] bg-black/50"
         />
-        {/* Keep the icon-rail slot so the chat does not jump under the drawer. */}
-        <div class="w-14 shrink-0" />
       </Show>
       <aside
-        class={`relative flex shrink-0 flex-col border-r border-border bg-rail ${
+        class={`on-frame flex shrink-0 flex-col ${
           drawer()
-            ? "fixed inset-y-0 left-0 z-[70] w-64 shadow-2xl"
-            : ""
+            ? "rail-drawer fixed inset-y-0 left-0 z-[70] w-[min(304px,86vw)] rounded-r-3xl bg-frame pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]"
+            : "relative"
         }`}
         style={
-          drawer()
-            ? undefined
-            : {
-                width:
-                  narrow() || collapsed() ? "3.5rem" : `${railW()}px`,
-              }
+          drawer() ? undefined : { width: collapsed() ? "4rem" : `${railW()}px` }
         }
       >
-      <Show when={!narrow() && !collapsed() && !navOpen()}>
-        <div
-          class="absolute inset-y-0 right-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-accent/40"
-          onPointerDown={startDrag}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-        />
-      </Show>
-      <Show when={!narrow() && !collapsed() && !navOpen()}>
-        <div class="absolute right-2 top-2.5 z-10">
-          <Tip text="Collapse sidebar" hint="Shrink to icons — badges stay visible">
+        <Show when={!drawer() && !collapsed()}>
+          <div
+            class="absolute inset-y-6 right-0 z-10 w-1.5 cursor-col-resize rounded-full transition-colors hover:bg-border-hi"
+            onPointerDown={startDrag}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+          />
+        </Show>
+        <Show
+          when={drawer() || !collapsed()}
+          fallback={<CollapsedRail onExpand={toggleCollapsed} />}
+        >
+          <div class="flex items-center gap-1 px-3 pb-3 pt-4">
+            <A
+              href="/app"
+              onClick={closeNav}
+              aria-label="Relay, go to Your turn"
+              class="ml-1.5 mr-1 rounded-sm"
+            >
+              <RelayMark class="h-7.5 w-7.5" closed={turn().length === 0} />
+            </A>
+            <WorkspaceSwitcher />
+            <Show when={!drawer()}>
+              <Tip text="Collapse sidebar" side="bottom">
+                <button
+                  type="button"
+                  onClick={toggleCollapsed}
+                  aria-label="Collapse sidebar"
+                  class="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
+                >
+                  <ChevronLeftIcon class="h-3.5 w-3.5" />
+                </button>
+              </Tip>
+            </Show>
+          </div>
+
+          <div class="px-3">
             <button
               type="button"
-              onClick={toggleCollapsed}
-              aria-label="Collapse sidebar"
-              class="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
+              onClick={() => {
+                closeNav();
+                openPalette();
+              }}
+              class="flex h-10 w-full items-center gap-2.5 rounded-md bg-surface px-2.5 text-base text-muted transition-colors hover:text-fg"
             >
-              <ChevronLeftIcon class="h-3.5 w-3.5" />
+              <SearchIcon class="h-4 w-4" />
+              Find anything
+              <kbd class="ml-auto hidden font-sans text-xs md:inline">{MOD} K</kbd>
             </button>
-          </Tip>
-        </div>
-      </Show>
-      <Show
-        when={drawer() || (!narrow() && !collapsed())}
-        fallback={
-          <CollapsedRail
-            onExpand={() => (narrow() ? openNav() : toggleCollapsed())}
-          />
-        }
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3">
+            <nav aria-label="Main" class="flex flex-col gap-0.5">
+              <NavItem href="/app" end>
+                <Baton state={turn().length ? "yours" : "open"} decorative />
+                Your turn
+                <TurnCount n={turn().length} class="ml-auto" />
+              </NavItem>
+              <NavItem href="/app/inbox">
+                <InboxIcon class="h-4.5 w-4.5" />
+                Inbox
+                <span class="ml-auto">
+                  <UnreadCount n={totalUnread()} />
+                </span>
+              </NavItem>
+              <NavItem href="/app/overview">
+                <ListIcon class="h-4.5 w-4.5" />
+                Work
+              </NavItem>
+              <NavItem href="/app/pulls">
+                <GitPullRequestIcon class="h-4.5 w-4.5" />
+                Pull requests
+                <Show when={(ghCounts()?.pulls ?? 0) > 0}>
+                  <span class="ml-auto px-1 text-sm tabular-nums text-muted">
+                    {ghCounts()?.pulls}
+                  </span>
+                </Show>
+              </NavItem>
+              <NavItem href="/app/issues">
+                <CircleDotIcon class="h-4.5 w-4.5" />
+                GitHub issues
+                <Show when={(ghCounts()?.issues ?? 0) > 0}>
+                  <span class="ml-auto px-1 text-sm tabular-nums text-muted">
+                    {ghCounts()?.issues}
+                  </span>
+                </Show>
+              </NavItem>
+              <NavItem href="/app/agents">
+                <AgentIcon class="h-4.5 w-4.5" />
+                Agents
+              </NavItem>
+              <NavItem href="/app/ideas">
+                <BulbIcon class="h-4.5 w-4.5" />
+                Ideas
+              </NavItem>
+              <NavItem href="/app/saved">
+                <BookmarkIcon class="h-4.5 w-4.5" />
+                Saved
+              </NavItem>
+            </nav>
+
+            <div class="mb-1 mt-5 flex items-center justify-between pl-2.5">
+              <A
+                href="/app/projects"
+                onClick={closeNav}
+                class="rounded-sm text-sm font-medium text-muted transition-colors hover:text-fg"
+                activeClass="!text-fg"
+              >
+                Projects
+              </A>
+              <button
+                type="button"
+                aria-label="New project"
+                title="New project"
+                onClick={() => setCreatingProject(true)}
+                class="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
+              >
+                <PlusIcon class="h-4 w-4" />
+              </button>
+            </div>
+
+            <div class="flex flex-col gap-0.5">
+              <For each={list()}>
+                {(p) => (
+                  <ProjectRow
+                    project={p}
+                    dragging={dragId() === p.id}
+                    onGripDown={(e) => startProjectDrag(e, p.id)}
+                  />
+                )}
+              </For>
+            </div>
+
+            <Show when={list().length === 0 && !projects.loading() }>
+              <button
+                type="button"
+                onClick={() => setCreatingProject(true)}
+                class="w-full rounded-md border border-dashed border-border-hi px-3 py-3 text-left text-base text-muted transition-colors hover:text-fg"
+              >
+                Create your first project
+              </button>
+            </Show>
+
+            <ForeignProjects />
+          </div>
+
+          <div class="px-3 pb-3 pt-1">
+            <AccountMenu />
+          </div>
+        </Show>
+      </aside>
+    </Show>
+  );
+}
+
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "\u2318" : "Ctrl";
+
+// The foot of the rail: who you are, the theme switch, and a panel with
+// settings, version and sign out.
+function AccountMenu(props: { compact?: boolean }) {
+  const session = useSession();
+  const navigate = useNavigate();
+  const { closeNav } = useNav();
+  const { theme } = useTheme();
+  const [open, setOpen] = createSignal(false);
+  let root: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!open()) return;
+    const down = (e: PointerEvent) => {
+      if (!root?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key);
+    onCleanup(() => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key);
+    });
+  });
+  const go = (href: string) => {
+    setOpen(false);
+    closeNav();
+    navigate(href);
+  };
+  const item =
+    "flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-base transition-colors hover:bg-hover";
+  const me = () => session.user();
+  return (
+    <div class="relative flex items-center gap-1" ref={(node) => (root = node)}>
+      <button
+        type="button"
+        aria-label="Account menu"
+        aria-expanded={open()}
+        onClick={() => setOpen((v) => !v)}
+        class={`flex items-center gap-2.5 rounded-md transition-colors hover:bg-hover ${
+          props.compact ? "p-1" : "h-11 min-w-0 flex-1 px-2 text-left"
+        }`}
       >
-      <WorkspaceSwitcher />
-
-      <nav class="flex flex-col gap-0.5 p-2">
-        <NavItem href="/app/inbox">
-          <InboxIcon class="h-3.5 w-3.5" />
-          Inbox
-          <Show when={totalUnread() > 0}>
-            <span class="ml-auto rounded-full bg-accent px-1.5 py-px font-mono text-[10px] font-semibold leading-4 text-white">
-              {totalUnread() > 99 ? "99+" : totalUnread()}
-            </span>
+        <span class="relative">
+          <Face name={me()?.name ?? "?"} avatar={me()?.avatar_url} size={30} class="block" />
+          <Show when={updateAvailable()}>
+            <span class="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-fg ring-2 ring-frame" />
           </Show>
-        </NavItem>
-        <NavItem href="/app/saved">
-          <BookmarkIcon class="h-3.5 w-3.5" />
-          Saved
-        </NavItem>
-        <NavItem href="/app/overview">
-          <IssueIcon class="h-3.5 w-3.5" />
-          Overview
-        </NavItem>
-        <NavItem href="/app/pulls">
-          <GitPullRequestIcon class="h-3.5 w-3.5" />
-          Pull requests
-          <Show when={(ghCounts()?.pulls ?? 0) > 0}>
-            <span class="ml-auto rounded-full bg-hover px-1.5 py-px font-mono text-[10px] leading-4 text-muted">
-              {ghCounts()?.pulls}
-            </span>
-          </Show>
-        </NavItem>
-        <NavItem href="/app/issues">
-          <CircleDotIcon class="h-3.5 w-3.5" />
-          Issues
-          <Show when={(ghCounts()?.issues ?? 0) > 0}>
-            <span class="ml-auto rounded-full bg-hover px-1.5 py-px font-mono text-[10px] leading-4 text-muted">
-              {ghCounts()?.issues}
-            </span>
-          </Show>
-        </NavItem>
-      </nav>
-
-      <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <div class="flex items-center justify-between px-2 pb-1 pt-3">
-          <span class="text-[11px] font-medium uppercase tracking-wider text-muted">
-            Projects
+        </span>
+        <Show when={!props.compact}>
+          <span class="min-w-0">
+            <span class="block truncate text-base font-medium leading-tight">{me()?.name}</span>
+            <Show when={updateAvailable()}>
+              <span class="block text-xs leading-tight text-muted">Update ready</span>
+            </Show>
           </span>
+        </Show>
+      </button>
+      <Show when={!props.compact}>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          title={theme() === "dark" ? "Use light theme" : "Use dark theme"}
+          aria-label={theme() === "dark" ? "Use light theme" : "Use dark theme"}
+          class="flex h-10 w-10 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
+        >
+          <Show when={theme() === "dark"} fallback={<MoonIcon class="h-4 w-4" />}>
+            <SunIcon class="h-4 w-4" />
+          </Show>
+        </button>
+        <A
+          href="/app/settings"
+          onClick={closeNav}
+          title="Settings"
+          aria-label="Settings"
+          class="flex h-10 w-10 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg"
+          activeClass="!bg-surface !text-fg"
+        >
+          <SettingsIcon class="h-4 w-4" />
+        </A>
+      </Show>
+      <Show when={open()}>
+        <div class="absolute bottom-full left-0 z-50 mb-2 w-64 rounded-xl border border-border-hi bg-frame p-1.5 shadow-xl">
+          <div class="px-2.5 pb-2 pt-1.5">
+            <p class="truncate text-base font-semibold">{me()?.name}</p>
+            <p class="truncate text-sm text-muted">{me()?.email}</p>
+          </div>
+          <Show when={me()?.id}>
+            {(id) => (
+              <button type="button" class={item} onClick={() => go(`/app/u/${id()}`)}>
+                Profile
+              </button>
+            )}
+          </Show>
+          <button type="button" class={item} onClick={() => go("/app/settings")}>
+            Settings
+          </button>
+          <Show when={props.compact}>
+            <button type="button" class={item} onClick={toggleTheme}>
+              {theme() === "dark" ? "Use light theme" : "Use dark theme"}
+            </button>
+          </Show>
           <button
             type="button"
-            aria-label="New project"
-            title="New project"
-            onClick={() => setCreating((v) => !v)}
-            class="rounded p-0.5 text-muted transition-colors hover:bg-hover hover:text-fg"
+            class={item}
+            onClick={() => void session.logout().then(() => navigate("/login"))}
           >
-            <PlusIcon class="h-3.5 w-3.5" />
+            Sign out
           </button>
+          <div class="mt-1 border-t border-border pt-1">
+            <VersionFooter />
+          </div>
         </div>
-
-        <Show when={creating()}>
-          <NewProjectForm onDone={() => setCreating(false)} />
-        </Show>
-
-        <div class="flex flex-col gap-0.5">
-          <For each={list()}>
-            {(p) => (
-              <ProjectRow
-                project={p}
-                dragging={dragId() === p.id}
-                onGripDown={(e) => startProjectDrag(e, p.id)}
-              />
-            )}
-          </For>
-        </div>
-
-        <Show when={list().length === 0 && !projects.loading()}>
-          <p class="px-2 py-1.5 text-[13px] text-muted/60">No projects yet</p>
-        </Show>
-
-        <ForeignProjects />
-      </div>
-
-      <div class="mt-auto flex flex-col gap-0.5 border-t border-border p-2">
-        <NavItem href="/app/ideas">
-          <BulbIcon class="h-3.5 w-3.5" />
-          Ideas
-        </NavItem>
-        <VersionFooter />
-        <NavItem href="/app/settings">
-          <SettingsIcon class="h-3.5 w-3.5" />
-          Settings
-        </NavItem>
-      </div>
       </Show>
-      </aside>
-    </>
+    </div>
   );
 }
 
@@ -1068,13 +1179,13 @@ function WorkspaceSwitcher() {
   return (
     <Show when={active()}>
       {(ws) => (
-        <div class="relative border-b border-border" ref={(el) => (rootEl = el)}>
+        <div class="relative min-w-0 flex-1" ref={(el) => (rootEl = el)}>
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open()}
             aria-label="Switch workspace"
-            class="flex w-full items-center gap-2 px-4 py-2.5 pr-8 text-left transition-colors hover:bg-hover"
+            class="flex h-10 w-full items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-hover"
           >
             <Show when={ws().avatar_url}>
               {(url) => (
@@ -1085,18 +1196,16 @@ function WorkspaceSwitcher() {
                 />
               )}
             </Show>
-            <span class="min-w-0 flex-1 truncate text-[13px] font-medium">
+            <span class="min-w-0 truncate font-display text-[17px] font-semibold tracking-[-0.01em]">
               {ws().name}
             </span>
             <Show when={net.isLocal()}>
-              <span class="shrink-0 rounded border border-border px-1 py-px font-mono text-[9.5px] uppercase tracking-wide text-muted">
-                local
-              </span>
+              <span class="shrink-0 text-sm text-muted">On this device</span>
             </Show>
             <ChevronDownIcon class="h-3 w-3 shrink-0 text-faint" />
           </button>
           <Show when={open()}>
-            <div class="absolute left-2 right-2 top-full z-40 mt-1 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-xl">
+            <div class="absolute left-0 top-full z-40 mt-1 w-60 overflow-hidden rounded-xl border border-border-hi bg-frame p-1.5 shadow-xl">
               <For each={session.workspaces()}>
                 {(w) => (
                   <button
@@ -1105,7 +1214,7 @@ function WorkspaceSwitcher() {
                       setActiveWorkspace(w.id);
                       setOpen(false);
                     }}
-                    class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors hover:bg-hover"
+                    class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-base transition-colors hover:bg-hover"
                   >
                     <Show when={w.avatar_url}>
                       {(url) => (
@@ -1122,7 +1231,7 @@ function WorkspaceSwitcher() {
                       {w.name}
                     </span>
                     <Show when={w.id === ws().id}>
-                      <CheckIcon class="h-3.5 w-3.5 shrink-0 text-accent" />
+                      <CheckIcon class="h-3.5 w-3.5 shrink-0 text-fg" />
                     </Show>
                   </button>
                 )}
@@ -1134,7 +1243,7 @@ function WorkspaceSwitcher() {
                     <button
                       type="button"
                       onClick={() => setCreatingWs(true)}
-                      class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+                      class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-base text-muted transition-colors hover:bg-hover hover:text-fg"
                     >
                       <PlusIcon class="h-3.5 w-3.5" />
                       New workspace
@@ -1163,7 +1272,7 @@ function WorkspaceSwitcher() {
                       <button
                         type="button"
                         onClick={() => setCreatingWs(false)}
-                        class="inline-flex h-7 items-center justify-center rounded-md px-2.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+                        class="inline-flex h-7 items-center justify-center rounded-md px-2.5 text-base text-muted transition-colors hover:bg-hover hover:text-fg"
                       >
                         Cancel
                       </button>
@@ -1203,11 +1312,11 @@ function ForeignProjects() {
                     : `hsl(${hue} 65% 55%)`,
                 }}
               />
-              <span class="truncate text-[11px] font-medium uppercase tracking-wider text-muted">
+              <span class="truncate text-xs font-medium text-muted">
                 {c.label}
               </span>
               <Show when={down()}>
-                <span class="ml-auto shrink-0 rounded border border-amber-500/40 px-1 py-px text-[9px] uppercase tracking-wide text-amber-600 dark:text-amber-400">
+                <span class="ml-auto shrink-0 rounded border border-warn/40 px-1 py-px text-xs text-warn">
                   offline
                 </span>
               </Show>
@@ -1217,11 +1326,11 @@ function ForeignProjects() {
                 {(p) => (
                   <button
                     type="button"
-                    title={`${p.name} — on ${c.label}`}
+                    title={`${p.name}, on ${c.label}`}
                     onClick={() =>
                       activateConnection(c, `/app/p/${p.id}`)
                     }
-                    class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
+                    class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-base text-muted transition-colors hover:bg-hover hover:text-fg"
                   >
                     <span
                       class="h-2 w-2 shrink-0 rounded-full"
@@ -1231,7 +1340,7 @@ function ForeignProjects() {
                     />
                     <span class="truncate">{p.name}</span>
                     <span
-                      class="ml-auto shrink-0 rounded border px-1 py-px font-mono text-[9px] uppercase tracking-wide"
+                      class="ml-auto shrink-0 rounded border px-1 py-px tabular-nums text-xs"
                       style={{
                         color: `hsl(${hue} 65% 55%)`,
                         "border-color": `hsl(${hue} 65% 55% / 0.4)`,
@@ -1284,19 +1393,17 @@ function VersionFooter() {
   };
 
   return (
-    <div class="flex flex-col gap-1.5 px-2 py-1.5 text-[11px] leading-4 text-faint">
+    <div class="flex flex-col gap-2 px-2.5 py-2 text-sm leading-5 text-muted">
       <div class="flex flex-wrap items-center gap-x-1.5">
-        <span class="rounded bg-hover px-1.5 py-px font-mono text-[10.5px] font-medium tracking-tight text-muted">
-          {versionLabel()}
-        </span>
+        <span>Relay {versionLabel()}</span>
         <Show when={versionMismatch()}>
-          {(m) => <span class="truncate text-faint/80">{m()}</span>}
+          {(m) => <span class="truncate text-muted">{m()}</span>}
         </Show>
       </div>
       <Show when={checked()}>
         <Show
           when={!checkError()}
-          fallback={<span class="text-faint/80">Update check failed</span>}
+          fallback={<span class="text-muted">Update check failed</span>}
         >
             <Show
               when={updateAvailable()}
@@ -1306,19 +1413,19 @@ function VersionFooter() {
                 <Show
                   when={parseTag(clientVersion()) === null}
                   fallback={
-                    <span class="inline-flex items-center gap-1 text-faint/80">
-                      <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    <span class="inline-flex items-center gap-1 text-muted">
+                      <span class="h-1.5 w-1.5 rounded-full bg-good" />
                       Up to date
                     </span>
                   }
                 >
                   <a
                     href={RELEASES_PAGE}
-                    class="text-accent hover:underline"
+                    class="link"
                     target="_blank"
                     rel="noopener"
                   >
-                    {latest()} — download
+                    Download {latest()}
                   </a>
                 </Show>
               }
@@ -1328,27 +1435,27 @@ function VersionFooter() {
                 fallback={
                   <a
                     href={RELEASES_PAGE}
-                    class="text-accent hover:underline"
+                    class="link"
                     target="_blank"
                     rel="noopener"
                   >
-                    {latest()} available — download
+                    Download {latest()}
                   </a>
                 }
               >
                 <button
                   type="button"
-                  class="inline-flex items-center gap-1 rounded bg-accent/15 px-1.5 py-px font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-60"
+                  class="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-px font-medium text-fg transition-colors hover:bg-border-hi disabled:opacity-60"
                   disabled={installing()}
                   onClick={() => void installUpdate()}
                 >
                   {installing()
                     ? `Installing ${latest()}…`
-                    : `${latest()} — install update`}
+                    : `Install ${latest()}`}
                 </button>
               </Show>
               <Show when={installError()}>
-                {(msg) => <span class="block text-red-500">{msg()}</span>}
+                {(msg) => <span class="block text-bad">{msg()}</span>}
               </Show>
             </Show>
           </Show>
@@ -1367,9 +1474,9 @@ function VersionFooter() {
             type="checkbox"
             checked={autoUpdate()}
             onChange={(e) => setAutoUpdate(e.currentTarget.checked)}
-            class="h-3 w-3 accent-accent"
+            class="h-3 w-3 accent-fg"
           />
-          auto-install on launch
+          Install updates on launch
         </label>
       </Show>
     </div>

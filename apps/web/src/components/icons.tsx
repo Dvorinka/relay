@@ -2,21 +2,6 @@ import type { JSX } from "solid-js";
 
 type IconProps = { class?: string };
 
-export function RelayMark(props: IconProps): JSX.Element {
-  return (
-    <svg viewBox="0 0 256 256" class={props.class} aria-hidden="true">
-      <path
-        d="M196 96 V82 A30 30 0 0 0 166 52 H82 A30 30 0 0 0 52 82 V166 A30 30 0 0 0 82 196 H166 A30 30 0 0 0 196 166 V160"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="22"
-        stroke-linecap="round"
-      />
-      <circle cx="196" cy="128" r="17" class="fill-accent" />
-    </svg>
-  );
-}
-
 export function SearchIcon(props: IconProps): JSX.Element {
   return (
     <svg
@@ -851,6 +836,57 @@ export function ChevronLeftIcon(props: IconProps): JSX.Element {
       aria-hidden="true"
     >
       <path d="M10 3.5L5.5 8L10 12.5" />
+    </svg>
+  );
+}
+
+export function MessageIcon(props: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7L4 14v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" />
+    </svg>
+  );
+}
+
+export function ListIcon(props: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4h11M2.5 8h11M2.5 12h6.5" />
+    </svg>
+  );
+}
+
+/** Agents: the open frame from the mark, with eyes. */
+export function AgentIcon(props: IconProps): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class={props.class}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M13 6V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v7A1.5 1.5 0 0 0 4.5 13h7a1.5 1.5 0 0 0 1.5-1.5V10M6 7v2M9 7v2" />
     </svg>
   );
 }

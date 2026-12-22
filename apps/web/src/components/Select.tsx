@@ -97,13 +97,13 @@ export function Select(props: {
                   onMouseEnter={() => setActive(i())}
                   onClick={() => pick(o.value)}
                   disabled={o.disabled}
-                  class={`flex w-full items-center gap-2 whitespace-nowrap px-3 py-1.5 text-left text-[12.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  class={`flex w-full items-center gap-2 whitespace-nowrap px-3 py-1.5 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     i() === active() ? "bg-hover" : ""
-                  } ${o.value === props.value ? "font-medium text-accent" : ""}`}
+                  } ${o.value === props.value ? "font-medium text-fg" : ""}`}
                 >
                   <span class="min-w-0 flex-1 truncate">{o.label}</span>
                   <Show when={o.hint}>
-                    <span class="shrink-0 text-[11px] text-faint">{o.hint}</span>
+                    <span class="shrink-0 text-xs text-faint">{o.hint}</span>
                   </Show>
                   <Show when={o.value === props.value}>
                     <CheckIcon class="h-3.5 w-3.5 shrink-0" />

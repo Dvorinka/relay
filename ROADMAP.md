@@ -530,12 +530,20 @@ just invalidated — regression covered in `TestChannelsAndExpiry`).
   slash command jumps to the workspace pulls page; review links to
   GitHub PRs route in-app.
 
-## Phase 27 — integrations beyond GitHub ☐
+## Phase 27 — integrations beyond GitHub ☑
 
-- **GitLab/Bitbucket**: add a `provider` column on `repositories` and a
-  provider interface beside `github.Client` — repo link, issue/PR mirror,
-  dev panel, actions surface all generalise. Real work; GitHub stays the
-  reference implementation.
+- **GitLab/Bitbucket**: shipped — migration `0061` adds a `provider` column on
+  `repositories`, migration `0063` adds encrypted `git_provider_settings`
+  (AES-256-GCM under `AUTH_SECRET`, env-var fallback) and widens
+  `issues_title_check` to 500 chars for long external issue titles. Full
+  `Provider` interface covers GitHub (reference App/PAT), GitLab (subgroups,
+  issues, MRs, approvals/notes, pipelines/retry, members, comment counts) and
+  Bitbucket Cloud (issues, PRs, reviews, pipelines, comment counts, default
+  reviewers). All repo calls (`handleImport`, `handleRepoFile`, `ReconcileAll`,
+  `repoJSON` web URLs, `handleAvailableRepos`, `handleLinkRepo`) route per repo
+  via `ClientFor`. Settings UI exposes GitLab and Bitbucket cards with
+  test-connection, save, and disconnect; RepoPicker, Pulls, Issues, and Project
+  Settings render per-provider marks.
 - **Inbound webhook catalog widening**: shipped — migration 0060 adds a
   per-hook `payload_map` JSON profile (target field → dot path, with numeric
   array indexes and `*` array wildcards) so non-Relay-shaped payloads

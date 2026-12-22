@@ -3,40 +3,37 @@
 // anything else hashes stably into a palette.
 
 const semantic: Record<string, string> = {
-  bug: "border-red-400/50 bg-red-500/10 text-red-600 dark:text-red-400",
-  problem: "border-red-400/50 bg-red-500/10 text-red-600 dark:text-red-400",
-  error: "border-red-400/50 bg-red-500/10 text-red-600 dark:text-red-400",
+  bug: "border-bad/40 bg-bad/10 text-bad",
+  problem: "border-bad/40 bg-bad/10 text-bad",
+  error: "border-bad/40 bg-bad/10 text-bad",
   incident:
-    "border-rose-400/50 bg-rose-500/10 text-rose-600 dark:text-rose-400",
-  outage: "border-rose-400/50 bg-rose-500/10 text-rose-600 dark:text-rose-400",
+    "border-bad/40 bg-bad/10 text-bad",
+  outage: "border-bad/40 bg-bad/10 text-bad",
   feature:
-    "border-violet-400/50 bg-violet-500/10 text-violet-600 dark:text-violet-400",
+    "border-merged/40 bg-merged/10 text-merged",
   enhancement:
-    "border-violet-400/50 bg-violet-500/10 text-violet-600 dark:text-violet-400",
+    "border-merged/40 bg-merged/10 text-merged",
   suggestion:
-    "border-violet-400/50 bg-violet-500/10 text-violet-600 dark:text-violet-400",
-  idea: "border-violet-400/50 bg-violet-500/10 text-violet-600 dark:text-violet-400",
+    "border-merged/40 bg-merged/10 text-merged",
+  idea: "border-merged/40 bg-merged/10 text-merged",
   feedback:
-    "border-sky-400/50 bg-sky-500/10 text-sky-600 dark:text-sky-400",
-  review: "border-sky-400/50 bg-sky-500/10 text-sky-600 dark:text-sky-400",
+    "border-info/40 bg-info/10 text-info",
+  review: "border-info/40 bg-info/10 text-info",
   question:
-    "border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  help: "border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    "border-warn/40 bg-warn/10 text-warn",
+  help: "border-warn/40 bg-warn/10 text-warn",
   security:
-    "border-orange-400/50 bg-orange-500/10 text-orange-600 dark:text-orange-400",
+    "border-warn/40 bg-warn/10 text-warn",
   praise:
-    "border-emerald-400/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+    "border-good/40 bg-good/10 text-good",
 };
 
 const palette = [
-  "border-sky-400/50 bg-sky-500/10 text-sky-600 dark:text-sky-400",
-  "border-emerald-400/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  "border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  "border-violet-400/50 bg-violet-500/10 text-violet-600 dark:text-violet-400",
-  "border-rose-400/50 bg-rose-500/10 text-rose-600 dark:text-rose-400",
-  "border-cyan-400/50 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
-  "border-indigo-400/50 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
-  "border-orange-400/50 bg-orange-500/10 text-orange-600 dark:text-orange-400",
+  "border-info/40 bg-info/10 text-info",
+  "border-good/40 bg-good/10 text-good",
+  "border-warn/40 bg-warn/10 text-warn",
+  "border-merged/40 bg-merged/10 text-merged",
+  "border-bad/40 bg-bad/10 text-bad",
 ];
 
 // tagChip returns the chip's color classes + display label. kind: tags
@@ -48,7 +45,7 @@ export function tagChip(t: string): { cls: string; label: string } {
     return { cls, label: t.slice(5) };
   }
   return {
-    cls: "border-accent/40 bg-accent-soft/60 text-accent-ink hover:bg-accent-soft",
+    cls: "border-border bg-surface-2 text-fg hover:bg-hover",
     label: t,
   };
 }

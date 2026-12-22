@@ -46,4 +46,8 @@ describe("messagePreview", () => {
     );
     expect(messagePreview("[label](https://x) ![img](y)")).toBe("label");
   });
+
+  it("turns mention tokens into plain handles", () => {
+    expect(messagePreview("ask @agent:forge or @user:robin")).toBe("ask @forge or @robin");
+  });
 });

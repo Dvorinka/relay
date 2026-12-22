@@ -584,6 +584,81 @@ where m.deleted_at is null
 order by m.created_at desc, m.id desc
 limit 50;
 
+-- name: OpenQuestionsForUser :many
+-- agent questions (request_input) still waiting on the user, oldest first.
+-- context_* is the message the question was asked about.
+select m.id, m.conversation_id, m.body, m.meta, m.created_at,
+       m.author_agent_id,
+       coalesce(a.name, nullif(m.author_name_snapshot, ''), '') as author_name,
+       a.avatar_key as author_avatar,
+       c.project_id, c.kind as conversation_kind, c.issue_id,
+       c.parent_message_id,
+       pm.conversation_id as parent_conversation_id,
+       left(coalesce(ctx.body, ''), 600)::text as context_body,
+       coalesce(cu.name, ca.name, nullif(ctx.author_name_snapshot, ''), '') as context_author
+from messages m
+join conversations c on c.id = m.conversation_id
+join projects p on p.id = c.project_id
+join workspace_members wm on wm.workspace_id = p.workspace_id
+  and wm.user_id = $1
+join users me on me.id = $1
+left join agents a on a.id = m.author_agent_id
+left join messages pm on pm.id = c.parent_message_id
+left join messages ctx on ctx.id = m.parent_id and ctx.deleted_at is null
+left join users cu on cu.id = ctx.author_user_id
+left join agents ca on ca.id = ctx.author_agent_id
+where 'needs-input' = any(m.tags)
+  and m.deleted_at is null
+  and m.author_user_id is null
+  and (position(lower('@' || me.name) in lower(m.body)) > 0
+       or exists (select 1
+                  from jsonb_array_elements(coalesce(m.mentions, '[]'::jsonb)) elem
+                  where elem->>'kind' = 'user'
+                    and elem->>'id' = me.id::text))
+order by m.created_at asc, m.id asc
+limit 50;
+
+-- name: AnswerOpenQuestions :many
+-- a person posting where an agent asked them something is the answer. A
+-- direct reply to one question settles only that one; a plain message
+-- settles everything open for that person in the conversation.
+update messages m
+set tags = array_remove(m.tags, 'needs-input')
+from users me
+where me.id = sqlc.arg(user_id)
+  and m.conversation_id = sqlc.arg(conversation_id)
+  and 'needs-input' = any(m.tags)
+  and m.deleted_at is null
+  and m.author_user_id is null
+  and (position(lower('@' || me.name) in lower(m.body)) > 0
+       or exists (select 1
+                  from jsonb_array_elements(coalesce(m.mentions, '[]'::jsonb)) elem
+                  where elem->>'kind' = 'user'
+                    and elem->>'id' = me.id::text))
+  and (m.id = sqlc.narg(parent_id)::uuid
+       or not exists (select 1 from messages q
+                      where q.id = sqlc.narg(parent_id)::uuid
+                        and 'needs-input' = any(q.tags)))
+returning m.id, m.author_agent_id;
+
+-- name: MarkQuestionSeen :exec
+-- a settled question must not come back as an unread mention for the people
+-- it was put to
+insert into message_reads (message_id, user_id)
+select m.id, u.id
+from messages m
+join conversations c on c.id = m.conversation_id
+join projects p on p.id = c.project_id
+join workspace_members wm on wm.workspace_id = p.workspace_id
+join users u on u.id = wm.user_id
+where m.id = $1
+  and (position(lower('@' || u.name) in lower(m.body)) > 0
+       or exists (select 1
+                  from jsonb_array_elements(coalesce(m.mentions, '[]'::jsonb)) elem
+                  where elem->>'kind' = 'user'
+                    and elem->>'id' = u.id::text))
+on conflict (message_id, user_id) where user_id is not null do nothing;
+
 -- name: ParentAuthorID :one
 -- user who wrote a message's parent; null when the parent is an agent's
 select m2.author_user_id
