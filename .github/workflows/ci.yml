@@ -6,8 +6,101 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Gate: skip lanes whose source tree did not change, for PRs and main
+  # pushes alike. Skipped jobs report success, preserving required checks.
+  changes:
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.f.outputs.backend }}
+      web: ${{ steps.f.outputs.web }}
+      mobile: ${{ steps.f.outputs.mobile }}
+      openapi: ${{ steps.f.outputs.openapi }}
+      desktop: ${{ steps.f.outputs.desktop }}
+      docker: ${{ steps.f.outputs.docker }}
+      security: ${{ steps.f.outputs.security }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: f
+        with:
+          filters: |
+            backend:
+              - '**.go'
+              - 'go.mod'
+              - 'go.sum'
+              - 'db/**'
+              - 'sqlc.yaml'
+              - '.golangci.yml'
+              - 'api/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'apps/web/**'
+              - 'packages/**'
+              - 'api/openapi.yaml'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'scripts/**'
+              - '.github/workflows/ci.yml'
+            mobile:
+              - 'apps/mobile/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - '.github/workflows/ci.yml'
+            openapi:
+              - 'api/openapi.yaml'
+              - 'packages/api-client/**'
+              - '.github/workflows/ci.yml'
+            desktop:
+              - 'apps/desktop/**'
+              - '.github/workflows/ci.yml'
+            docker:
+              - '**.go'
+              - 'go.mod'
+              - 'go.sum'
+              - 'db/**'
+              - 'api/**'
+              - 'apps/web/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'Dockerfile*'
+              - 'deploy/**'
+              - 'docker-compose*.yml'
+              - '.env.example'
+              - '.github/workflows/ci.yml'
+            security:
+              - '**.go'
+              - 'go.mod'
+              - 'go.sum'
+              - 'db/**'
+              - 'sqlc.yaml'
+              - '.golangci.yml'
+              - '.trivyignore'
+              - 'Dockerfile*'
+              - 'deploy/**'
+              - 'docker-compose*.yml'
+              - '.env.example'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'apps/**'
+              - 'packages/**'
+              - 'api/**'
+              - 'scripts/**'
+              - 'install.sh'
+              - 'justfile'
+              - '.github/workflows/ci.yml'
+
   backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: [self-hosted, linux, x64]
     services:
       postgres:
@@ -38,6 +131,8 @@ jobs:
           RELAY_TEST_DATABASE_URL: postgres://relay:relay@127.0.0.1:15432/relay_e2e?sslmode=disable
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
@@ -52,6 +147,8 @@ jobs:
       - run: npm run build --prefix apps/web
 
   mobile:
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
@@ -66,6 +163,8 @@ jobs:
       - run: cd apps/mobile && npx --no-install expo export --platform android --output-dir "$GITHUB_WORKSPACE/.cache/expo-export"
 
   openapi:
+    needs: changes
+    if: needs.changes.outputs.openapi == 'true'
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
@@ -80,6 +179,8 @@ jobs:
             diff -u packages/api-client/src/generated/schema.ts /tmp/schema.ts
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
     runs-on: [self-hosted, linux, x64]
     permissions:
       packages: write
@@ -111,6 +212,8 @@ jobs:
           docker push "ghcr.io/dvorinka/relay:sha-${GITHUB_SHA:0:7}"
 
   desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
@@ -157,6 +260,8 @@ jobs:
           path: apps/desktop/build/bin/relay-desktop
 
   security:
+    needs: changes
+    if: needs.changes.outputs.security == 'true'
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
