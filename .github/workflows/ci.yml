@@ -270,3 +270,6 @@ jobs:
           scan-type: fs
           severity: CRITICAL,HIGH
           exit-code: "1"
+          # KERN rejects the action's HOME-based cache path; the scan still
+          # downloads the vulnerability DB directly.
+          cache: "false"
