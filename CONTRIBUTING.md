@@ -32,6 +32,12 @@ Tests: `just test`. Lint/typecheck: `just check`.
    `ARCHITECTURE.md` when relevant. A feature without docs is unfinished.
 5. Maintainers merge with a merge commit (no squash).
 
+## Licensing of contributions
+
+By contributing to Relay, you agree that your contributions are licensed under
+the [Apache License 2.0](LICENSE) (inbound = outbound). No CLA or sign-off
+trailer is required.
+
 ## Project conventions
 
 - **Go**: small explicit packages under `internal/<domain>` - `handler.go`,

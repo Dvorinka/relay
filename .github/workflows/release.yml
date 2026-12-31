@@ -37,6 +37,7 @@ jobs:
           VER: ${{ github.ref_name }}
         run: |
           mkdir -p dist
+          cp LICENSE dist/LICENSE
           VER="${VER#v}"   # artifact names carry the bare version: 1.2.3
           # stamp the tag so /api/health reports it (update checks compare it)
           CGO_ENABLED=0 go build -buildvcs=false -ldflags "-s -w -X main.version=$TAG" \
